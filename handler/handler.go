@@ -3,7 +3,6 @@ package handler
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 	"sync"
 	"template-go/config"
@@ -88,9 +87,10 @@ func mapGroupParticipantsLids(groupMeta *types.GroupInfo) {
 
 // FetchGroupMetadata fetches group metadata from WhatsApp and caches it.
 // Concurrent fetches for the same JID collapse into a single network call.
-func FetchGroupMetadata(client *whatsmeow.Client, chat types.JID) (*types.GroupInfo, error) {
+// The passed ctx bounds the network fetch.
+func FetchGroupMetadata(ctx context.Context, client *whatsmeow.Client, chat types.JID) (*types.GroupInfo, error) {
 	val, err := metaFlights.Do(chat.String(), 0, func() (any, error) {
-		return client.GetGroupInfo(context.Background(), chat)
+		return client.GetGroupInfo(ctx, chat)
 	})
 	if err != nil {
 		return nil, err
@@ -144,7 +144,7 @@ func Handle(client *whatsmeow.Client, evt *events.Message) {
 	// Redelivered messages (reconnect retries) must count once, not per delivery.
 	// Messages without an ID are never deduped — the key would collide across sends.
 	if evt.Info.ID != "" && msgDedup.Seen(evt.Info.Chat.String()+"\x00"+evt.Info.ID) {
-		fmt.Printf("[DEDUP] drop repeat %s | %s\n", evt.Info.ID, evt.Info.PushName)
+		lib.Debugf("dedup: dropped repeat %s | %s", evt.Info.ID, evt.Info.PushName)
 		return
 	}
 
@@ -168,6 +168,16 @@ func Handle(client *whatsmeow.Client, evt *events.Message) {
 		senderLid = senderJID.User
 		if mappedPhone := store.GetPhoneForLid(senderJID.User); mappedPhone != "" {
 			senderPhone = mappedPhone
+		} else if client.Store != nil && client.Store.LIDs != nil {
+			// First contact from this LID — resolve the phone number now so the
+			// whole pipeline (owner check, bans, replies) is correct from
+			// message #1. Local DB lookup, no network.
+			if lidJID, perr := types.ParseJID(senderJID.User + "@lid"); perr == nil {
+				if pn, gerr := client.Store.LIDs.GetPNForLID(context.Background(), lidJID); gerr == nil && !pn.IsEmpty() {
+					store.MapLidToPhone(senderJID.User, pn.User)
+					senderPhone = pn.User
+				}
+			}
 		}
 	}
 	pushName := evt.Info.PushName
@@ -203,10 +213,20 @@ func Handle(client *whatsmeow.Client, evt *events.Message) {
 		if exists && timeExists && time.Since(cacheTime) < 5*time.Minute {
 			groupMeta = info
 		} else if !exists {
-			go func() { _, _ = FetchGroupMetadata(client, chat) }()
+			// First message from this group: warm the metadata SYNCHRONOUSLY so
+			// identity and admin resolution are correct from message #1. The
+			// singleflight collapses concurrent first messages into one fetch.
+			warmCtx, warmCancel := context.WithTimeout(context.Background(), 8*time.Second)
+			info, ferr := FetchGroupMetadata(warmCtx, client, chat)
+			warmCancel()
+			if ferr == nil {
+				groupMeta = info
+			} else {
+				lib.Debugf("group metadata warm-up failed for %s: %v", chat.String(), ferr)
+			}
 		} else {
 			groupMeta = info
-			go func() { _, _ = FetchGroupMetadata(client, chat) }()
+			go func() { _, _ = FetchGroupMetadata(context.Background(), client, chat) }() // stale → async refresh
 		}
 
 		if groupMeta != nil {
@@ -271,7 +291,7 @@ func Handle(client *whatsmeow.Client, evt *events.Message) {
 	if len(preview) > 80 {
 		preview = preview[:80]
 	}
-	fmt.Printf("[%s] %s | %s\n", tag, preview, pushName)
+	lib.LogTag(tag, "%s | %s", preview, pushName)
 
 	switch cfg.Status {
 	case "ponly":
@@ -330,7 +350,7 @@ func Handle(client *whatsmeow.Client, evt *events.Message) {
 	}
 
 	if !isOwner && store.IsBanned(senderPhone, senderLid) {
-		fmt.Printf("[BAN] %s tried %s%s while banned\n", senderPhone, prefix, cmdName)
+		lib.LogTag("BAN", "%s tried %s%s while banned", senderPhone, prefix, cmdName)
 		return
 	}
 
@@ -344,7 +364,12 @@ func Handle(client *whatsmeow.Client, evt *events.Message) {
 	c.Args = args
 	c.Q = q
 
-	fmt.Printf("[%s] %s%s %s | %s\n", cmdName, prefix, cmdName, strings.Join(args, " "), pushName)
+	lib.LogTag("cmd", "%s%s %s | %s", prefix, cmdName, strings.Join(args, " "), pushName)
+
+	start := time.Now()
+	defer func() {
+		lib.Debugf("cmd %s%s finished in %s", prefix, cmdName, time.Since(start).Round(time.Millisecond))
+	}()
 
 	if cfg.Autoread == "enable" {
 		go func() {
@@ -361,7 +386,7 @@ func Handle(client *whatsmeow.Client, evt *events.Message) {
 		_ = c.Replyf("⏳ Timed out waiting in the command queue (%s). Try again.",
 			plugins.FormatDuration(cfg.CommandGate.QueueTimeoutMs/1000))
 	default:
-		fmt.Printf("[PLUGIN ERROR] %s: %v\n", cmdName, runErr)
+		lib.LogTag("ERROR", "plugin %s: %v", cmdName, runErr)
 		_ = c.Replyf("Error: %v", runErr)
 	}
 }
@@ -388,7 +413,7 @@ func checkSpam(c *plugins.Ctx, cmdName string) bool {
 	}
 	if dec.Ban {
 		store.AddBan(c.SenderPhone, lid, "spam "+cmdName, cfg.Antispam.BanMs)
-		fmt.Printf("[SPAM] BAN %s — %d cmds in %ds (%s%s) → tempban %s\n",
+		lib.LogTag("SPAM", "BAN %s — %d cmds in %ds (%s%s) → tempban %s",
 			c.SenderPhone, dec.Count, cfg.Antispam.WindowMs/1000, cfg.Prefix, cmdName,
 			plugins.FormatDuration(cfg.Antispam.BanMs/1000))
 		_ = c.Replyf("You've been temporarily banned for spamming %s. Try again in %s.",
@@ -397,7 +422,7 @@ func checkSpam(c *plugins.Ctx, cmdName string) bool {
 		return true
 	}
 	if dec.Warn {
-		fmt.Printf("[SPAM] WARN %s — %d cmds in %ds (%s%s)\n",
+		lib.LogTag("SPAM", "WARN %s — %d cmds in %ds (%s%s)",
 			c.SenderPhone, dec.Count, cfg.Antispam.WindowMs/1000, cfg.Prefix, cmdName)
 		_ = c.Replyf("Please don't spam %s. Max %d commands per %s. Continued spam will result in a temporary ban.",
 			cmdName, cfg.Antispam.MaxWarn, plugins.FormatDuration(cfg.Antispam.WindowMs/1000))

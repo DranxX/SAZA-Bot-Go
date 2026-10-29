@@ -3,6 +3,7 @@ module template-go
 go 1.25.0
 
 require (
+	github.com/fatih/color v1.19.0
 	github.com/mdp/qrterminal/v3 v3.2.1
 	go.mau.fi/whatsmeow v0.0.0-20260713112832-d8960d9575d2
 	golang.org/x/text v0.40.0

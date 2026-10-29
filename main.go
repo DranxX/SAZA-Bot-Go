@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"template-go/config"
 	"template-go/handler"
+	"template-go/lib"
 	"template-go/plugins"
 	"template-go/store"
 	"time"
@@ -71,6 +72,12 @@ func main() {
 	}
 	cfg := config.Get()
 
+	for _, arg := range os.Args {
+		if arg == "--debug" {
+			lib.DebugEnabled = true
+		}
+	}
+
 	isGoRun := func() bool {
 		execPath, err := os.Executable()
 		if err != nil {
@@ -101,17 +108,17 @@ func main() {
 				return
 			}
 
+			isSkippable := func(name string) bool {
+				return strings.HasPrefix(name, ".") || strings.HasSuffix(name, "_test.go")
+			}
+
 			modTimes := make(map[string]time.Time)
 			files, err := os.ReadDir("plugins")
 			if err != nil {
 				return
 			}
-
 			for _, entry := range files {
-				if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".go") {
-					continue
-				}
-				if entry.Name() == "ctx.go" || entry.Name() == "registry.go" || strings.HasPrefix(entry.Name(), ".") {
+				if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".go") || isSkippable(entry.Name()) {
 					continue
 				}
 				path := filepath.Join("plugins", entry.Name())
@@ -120,13 +127,14 @@ func main() {
 				}
 			}
 
-			reloadingPlugins := make(map[string]bool)
-			var reloadMu sync.Mutex
+			// Hot-reload hardening: every plugin build recompiles the whole
+			// module — concurrent or bulk builds peg small VMs. One batch at a
+			// time, sequential inside, bulk changes advise a restart.
+			building := false
+			var buildMu sync.Mutex
 
 			ticker := time.NewTicker(500 * time.Millisecond)
 			defer ticker.Stop()
-
-			var counter int
 
 			for range ticker.C {
 				files, err := os.ReadDir("plugins")
@@ -134,11 +142,9 @@ func main() {
 					continue
 				}
 
+				var changed []string
 				for _, entry := range files {
-					if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".go") {
-						continue
-					}
-					if entry.Name() == "ctx.go" || entry.Name() == "registry.go" || strings.HasPrefix(entry.Name(), ".") {
+					if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".go") || isSkippable(entry.Name()) {
 						continue
 					}
 					path := filepath.Join("plugins", entry.Name())
@@ -146,60 +152,72 @@ func main() {
 					if err != nil {
 						continue
 					}
-
 					lastMod, exists := modTimes[path]
 					if !exists || info.ModTime().After(lastMod) {
 						modTimes[path] = info.ModTime()
-
-						reloadMu.Lock()
-						if reloadingPlugins[path] {
-							reloadMu.Unlock()
-							continue
+						if exists {
+							changed = append(changed, path)
 						}
-						reloadingPlugins[path] = true
-						reloadMu.Unlock()
-
-						counter++
-						go func(cPath, cName string, cnt int) {
-							defer func() {
-								reloadMu.Lock()
-								delete(reloadingPlugins, cPath)
-								reloadMu.Unlock()
-							}()
-
-							fmt.Printf("[SYSTEM] Reloading plugin: %s...\n", cName)
-							data, err := os.ReadFile(cPath)
-							if err != nil {
-								return
-							}
-							content := string(data)
-							content = strings.Replace(content, "package plugins", fmt.Sprintf("package main\nimport . \"%s/plugins\"", modName), 1)
-							content += "\nfunc main() {}\n"
-							tempDir := os.TempDir()
-							tempSrc := filepath.Join(tempDir, fmt.Sprintf("reload_%d.go", cnt))
-							err = os.WriteFile(tempSrc, []byte(content), 0644)
-							if err != nil {
-								return
-							}
-							defer os.Remove(tempSrc)
-							tempSo := filepath.Join(tempDir, fmt.Sprintf("reload_%d.so", cnt))
-							cmd := exec.Command("go", "build", "-buildmode=plugin", "-o", tempSo, tempSrc)
-							var errOut strings.Builder
-							cmd.Stderr = &errOut
-							if err := cmd.Run(); err != nil {
-								fmt.Printf("[SYSTEM] Gagal mengkompilasi %s: %v\nDetail:\n%s\n", cName, err, errOut.String())
-								return
-							}
-							defer os.Remove(tempSo)
-							_, err = plugin.Open(tempSo)
-							if err != nil {
-								fmt.Printf("[SYSTEM] Gagal memuat %s: %v\n", cName, err)
-								return
-							}
-							fmt.Printf("[SYSTEM] ✓ Reloaded plugin: %s\n", cName)
-						}(path, entry.Name(), counter)
 					}
 				}
+
+				if len(changed) == 0 {
+					continue
+				}
+
+				buildMu.Lock()
+				if building {
+					buildMu.Unlock()
+					continue
+				}
+				if len(changed) > 5 {
+					// Bulk change (deploy/sync/git pull) — skip hot-reload.
+					buildMu.Unlock()
+					lib.LogTag("SYSTEM", "%d plugins changed at once — hot-reload skipped, restart the bot to apply", len(changed))
+					continue
+				}
+				building = true
+				buildMu.Unlock()
+
+				go func(paths []string) {
+					defer func() {
+						buildMu.Lock()
+						building = false
+						buildMu.Unlock()
+					}()
+					for i, cPath := range paths {
+						cName := filepath.Base(cPath)
+						lib.LogTag("SYSTEM", "Reloading plugin: %s...", cName)
+						data, err := os.ReadFile(cPath)
+						if err != nil {
+							continue
+						}
+						content := strings.Replace(string(data), "package plugins", fmt.Sprintf("package main\nimport . \"%s/plugins\"", modName), 1)
+						content += "\nfunc main() {}\n"
+						tempSrc := filepath.Join(os.TempDir(), fmt.Sprintf("reload_%d_%d.go", time.Now().UnixNano(), i))
+						if err := os.WriteFile(tempSrc, []byte(content), 0644); err != nil {
+							continue
+						}
+						tempSo := strings.TrimSuffix(tempSrc, ".go") + ".so"
+						cmd := exec.Command("go", "build", "-buildmode=plugin", "-o", tempSo, tempSrc)
+						var errOut strings.Builder
+						cmd.Stderr = &errOut
+						if err := cmd.Run(); err != nil {
+							lib.LogTag("SYSTEM", "Gagal mengkompilasi %s: %v\nDetail:\n%s", cName, err, errOut.String())
+							os.Remove(tempSrc)
+							os.Remove(tempSo)
+							continue
+						}
+						os.Remove(tempSrc)
+						if _, err := plugin.Open(tempSo); err != nil {
+							lib.LogTag("SYSTEM", "Gagal memuat %s: %v", cName, err)
+							os.Remove(tempSo)
+							continue
+						}
+						os.Remove(tempSo)
+						lib.LogTag("SYSTEM", "✓ Reloaded plugin: %s", cName)
+					}
+				}(changed)
 			}
 		}()
 	}
@@ -221,6 +239,9 @@ func main() {
 	fmt.Printf("│  • Login    : %-15s│\n",
 		map[bool]string{true: "Pairing Code", false: "QR Code"}[cfg.LoginMethod == "pairs"])
 	fmt.Println("╰──────────────────────────────╯")
+	if lib.DebugEnabled {
+		lib.LogTag("SYSTEM", "debug mode enabled — verbose logs on")
+	}
 	fmt.Println()
 
 	connectToWhatsApp()
@@ -228,7 +249,7 @@ func main() {
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
 	<-stop
-	fmt.Println("\n[SYSTEM] Shutting down...")
+	lib.LogTag("SYSTEM", "\nShutting down...")
 	if client != nil {
 		client.Disconnect()
 	}
@@ -327,7 +348,7 @@ func connectToWhatsApp() {
 		reconnectMu.Lock()
 		attempt := reconnectAttempt
 		reconnectMu.Unlock()
-		fmt.Printf("[SESSION] Connecting... (attempt %d)\n", attempt+1)
+		lib.LogTag("SESSION", "Connecting... (attempt %d)", attempt+1)
 		if err = client.Connect(); err != nil {
 			fmt.Println("[SESSION] Connect error:", err)
 			reconnectMu.Lock()
@@ -349,7 +370,7 @@ func eventHandler(rawEvt interface{}) {
 		if client.Store.ID != nil {
 			user = client.Store.ID.User
 		}
-		fmt.Printf("[SESSION] ✓ Connected as +%s\n", user)
+		lib.LogTag("SESSION", "✓ Connected as +%s", user)
 		cfg := config.Get()
 		if cfg.Owner != "" {
 			go resolveOwnerLid(cfg.Owner)
@@ -357,7 +378,7 @@ func eventHandler(rawEvt interface{}) {
 		go populateInitialCaches(client)
 
 	case *events.Disconnected:
-		fmt.Println("[SESSION] Disconnected")
+		lib.LogTag("SESSION", "Disconnected")
 		reconnectMu.Lock()
 		reconnectAttempt++
 		reconnectMu.Unlock()
@@ -371,22 +392,31 @@ func eventHandler(rawEvt interface{}) {
 		scheduleReconnect(10*time.Second, false)
 
 	case *events.LoggedOut:
-		fmt.Println("[SESSION] Logged out!")
+		lib.LogTag("SESSION", "Logged out!")
 		clearSession()
 		scheduleReconnect(3*time.Second, true)
 
 	case *events.Message:
 		if time.Since(evt.Info.Timestamp) > 60*time.Second || evt.Info.Timestamp.Before(startTime) {
+			lib.Debugf("dropped stale message %s (%s old)", evt.Info.ID, time.Since(evt.Info.Timestamp).Round(time.Second))
 			return
 		}
 		if plugins.GetMessageType(evt.Message) == "protocolMessage" {
 			return
 		}
-		go handler.Handle(client, evt)
+		go func() {
+			// A panic here would die silently and the message would look ignored.
+			defer func() {
+				if r := recover(); r != nil {
+					lib.LogTag("SYSTEM", "panic in message handler: %v", r)
+				}
+			}()
+			handler.Handle(client, evt)
+		}()
 
 	case *events.GroupInfo:
 		handler.ClearGroupCache(evt.JID)
-		fmt.Printf("[CACHE] Group info updated, invalidated cache for %s\n", evt.JID)
+		lib.LogTag("CACHE", "Group info updated, invalidated cache for %s", evt.JID)
 
 	case *events.CallOffer:
 		if evt.GroupJID.IsEmpty() && client != nil {
@@ -471,7 +501,7 @@ func resolveOwnerLid(ownerPhone string) {
 	}
 	if results[0].IsIn {
 		store.SetOwnerLid(results[0].JID.String())
-		fmt.Printf("[OWNER] LID resolved: %s\n", results[0].JID)
+		lib.LogTag("OWNER", "LID resolved: %s", results[0].JID)
 	}
 }
 
@@ -490,7 +520,7 @@ func populateInitialCaches(cli *whatsmeow.Client) {
 	if err == nil {
 		for _, g := range groups {
 			go func(jid types.JID) {
-				_, _ = handler.FetchGroupMetadata(cli, jid)
+				_, _ = handler.FetchGroupMetadata(context.Background(), cli, jid)
 			}(g.JID)
 		}
 	}

@@ -1979,12 +1979,12 @@ func tokenizeCodeString(code, lang string) ([]*depr.AIRichResponseCodeMetadata_A
 	lang = strings.ToLower(lang)
 	if lang == "" || lang == "txt" || lang == "text" || lang == "plaintext" {
 		return []*depr.AIRichResponseCodeMetadata_AIRichResponseCodeBlock{{
-				CodeContent:   proto.String(code),
-				HighlightType: depr.AIRichResponseCodeMetadata_AI_RICH_RESPONSE_CODE_HIGHLIGHT_DEFAULT.Enum(),
-			}}, []map[string]any{{
-				"content": code,
-				"type":    "DEFAULT",
-			}}
+			CodeContent:   proto.String(code),
+			HighlightType: depr.AIRichResponseCodeMetadata_AI_RICH_RESPONSE_CODE_HIGHLIGHT_DEFAULT.Enum(),
+		}}, []map[string]any{{
+			"content": code,
+			"type":    "DEFAULT",
+		}}
 	}
 
 	keywords := keywordsMap[lang]
