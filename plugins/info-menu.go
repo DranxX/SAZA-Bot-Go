@@ -14,14 +14,16 @@ var sectionDefs = []struct {
 	categories []string
 	order      []string
 }{
-	{"Information", "information", []string{"info", "utility"}, []string{"profile", "menu", "ping", "hello"}},
+	{"Information", "info", []string{"info"}, []string{"profile", "menu", "hello"}},
+	{"Utility", "utility", []string{"utility"}, []string{"ping"}},
 }
 
-var ownerOrder = []string{"$", "addprem", "ban", "set", "setp"}
+var ownerOrder = []string{"$", "addprem", "ban", "set", "setprefix"}
 
 func init() {
 	Register(&Plugin{
-		Command:     []string{"menu", "help"},
+		Command:     []string{"menu"},
+		Aliases:     []string{"help"},
 		Description: "Show the command list",
 		Category:    "info",
 		Handler:     infoMenuHandler,
@@ -40,6 +42,7 @@ func infoMenuHandler(_ context.Context, c *Ctx) error {
 		"info":        true,
 		"information": true,
 		"owner":       true,
+		"utility":     true,
 	}
 
 	if !validArgs[arg] {

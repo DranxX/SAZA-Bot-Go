@@ -10,7 +10,8 @@ import (
 
 func init() {
 	Register(&Plugin{
-		Command:     []string{"ban", "unban", "listban", "banlist"},
+		Command:     []string{"ban", "unban", "listban"},
+		Aliases:     []string{"banlist"},
 		Description: "Ban/unban users from using the bot",
 		Category:    "owner",
 		Handler:     ownerBanHandler,

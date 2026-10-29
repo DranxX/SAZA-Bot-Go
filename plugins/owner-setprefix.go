@@ -8,7 +8,8 @@ import (
 
 func init() {
 	Register(&Plugin{
-		Command:     []string{"setp", "setprefix"},
+		Command:     []string{"setprefix"},
+		Aliases:     []string{"setp"},
 		Description: "Change the command prefix",
 		Category:    "owner",
 		Handler:     ownerSetprefixHandler,

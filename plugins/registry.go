@@ -7,7 +7,8 @@ import (
 
 // Plugin defines a command handler. Before is called on every message (like the JS `before` hook).
 type Plugin struct {
-	Command     []string
+	Command     []string // primary commands — the only ones shown in the menu
+	Aliases     []string // hidden alternate names, resolved by the parser but never listed
 	Description string
 	Category    string
 	Handler     func(ctx context.Context, c *Ctx) error
@@ -27,10 +28,11 @@ type Registry struct {
 }
 
 // Register adds a plugin. Call from init() only — not goroutine-safe by design.
+// Aliases resolve to the same plugin but never appear in the menu.
 func Register(p *Plugin) {
 	global.mu.Lock()
 	defer global.mu.Unlock()
-	for _, cmd := range p.Command {
+	for _, cmd := range append(append([]string{}, p.Command...), p.Aliases...) {
 		if old, exists := global.commands[cmd]; exists {
 			for i, item := range global.list {
 				if item == old {
@@ -47,6 +49,9 @@ func Register(p *Plugin) {
 	}
 	for _, cmd := range p.Command {
 		global.commands[cmd] = p
+	}
+	for _, alias := range p.Aliases {
+		global.commands[alias] = p
 	}
 	global.list = append(global.list, p)
 }

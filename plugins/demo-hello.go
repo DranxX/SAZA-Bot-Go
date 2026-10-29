@@ -21,7 +21,8 @@ import (
 
 func init() {
 	Register(&Plugin{
-		Command:     []string{"hello", "hi"},
+		Command:     []string{"hello"},
+		Aliases:     []string{"hi"},
 		Description: "Greet the bot with your name",
 		Category:    "info",
 		Handler:     demoHelloHandler,
