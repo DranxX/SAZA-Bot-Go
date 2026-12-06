@@ -59,29 +59,60 @@
 
 ## Install
 
+**Requirements:** Go **1.26+**, `git`, and `ffmpeg` on `PATH`.
+
 ```bash
 git clone <repo-url> template-go
 cd template-go
 cp config.json.example config.json
-nano config.json # edit phone number
-go mod tidy
+nano config.json   # edit phone number
+make setup         # checks your Go version, downloads every module
 make run
 ```
 
-Build a binary instead:
+That is the whole setup: there is **nothing to clone next to this repo**. The
+WhatsApp library is pinned in `go.mod` as a *versioned* fork reference
+(`go.mau.fi/whatsmeow => github.com/DranxX/whatsmeow v0.0.0-…`), so `go build`
+and `go run main.go` fetch it from GitHub into the module cache by themselves on
+any machine.
+
+### Termux / Android
 
 ```bash
-make build
-./template-go
+pkg install golang git ffmpeg
+cd ~ && git clone <repo-url> template-go && cd template-go
+cp config.json.example config.json
+make setup && make run
+```
+
+Builds clean for `android/arm64` with `CGO_ENABLED=0` — no cgo, no NDK, no
+system library. All the SQLite (modernc), WebP (pure-Go ANMF parser) and image
+work is pure Go, so the only external binary the bot needs is `ffmpeg`.
+(32-bit `android/arm` is the one target that still requires cgo; Termux has
+been arm64/x86_64-only for years.)
+
+### Prebuilt binaries
+
+```bash
+make dist   # dist/template-go-{android-arm64,linux-arm64,linux-amd64,darwin-arm64,darwin-amd64}
 ```
 
 | Command | Purpose |
 |---|---|
+| `make setup` | Check the Go version and download modules (run this first) |
+| `make doctor` | Only the version/environment check |
 | `make run` | Run with `go run .` |
 | `make build` | Tidy modules and build `template-go` |
+| `make dist` | Cross-build the binaries listed above into `dist/` |
 | `make tidy` | Download and tidy Go dependencies |
+| `make dev-whatsmeow` | Clone the pinned whatsmeow fork into `.deps/` for local hacking (writes a git-ignored `go.work`) |
 | `make reset-session` | Delete the session database and force a new login |
 | `make clean` | Remove the built binary |
+
+> **Hacking on whatsmeow itself?** `make dev-whatsmeow` clones the fork at the
+> pinned commit into `.deps/whatsmeow` and writes a `go.work` that points the
+> module there. Both `.deps/` and `go.work` are git-ignored, so the repo never
+> carries a machine-specific path. Undo with `sh scripts/fetch-whatsmeow.sh --clean`.
 
 > `go run .` enables an experimental plugin watcher. Changed plugin files are compiled as Go plugins where `-buildmode=plugin` is supported. Restarting `make run` or rebuilding remains the most reliable workflow.
 

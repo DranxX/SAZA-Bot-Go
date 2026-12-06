@@ -14,7 +14,6 @@ import (
 	"template-go/lib"
 	"time"
 
-	"github.com/gen2brain/webp"
 	waProto "go.mau.fi/whatsmeow/proto/waE2E"
 )
 
@@ -230,17 +229,12 @@ func animatedWebPToMP4(sticker []byte) ([]byte, error) {
 	return animatedStickerToMP4(sticker, nil)
 }
 
-// decodeWebPFrames decodes WebP frames in pure Go so conversion does not
-// depend on FFmpeg having an animated-WebP demuxer (Debian builds lack one).
+// decodeWebPFrames returns every frame of a (possibly animated) WebP sticker
+// plus its per-frame delay in milliseconds. The container parsing and the frame
+// decoding are both pure Go (webp_anim.go), so building the bot never needs
+// cgo, libwebp or a system WebP library — see that file for the details.
 func decodeWebPFrames(data []byte) ([]image.Image, []int, error) {
-	anim, err := webp.DecodeAll(bytes.NewReader(data))
-	if err != nil {
-		return nil, nil, err
-	}
-	if len(anim.Image) == 0 {
-		return nil, nil, fmt.Errorf("WebP contains no frames")
-	}
-	return anim.Image, anim.Delay, nil
+	return decodeAnimatedWebP(data)
 }
 
 func webPFrameRate(delays []int) int {

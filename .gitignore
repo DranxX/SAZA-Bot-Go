@@ -2,3 +2,12 @@ db/
 config.json
 *.so
 .mimosa/
+bin/
+bot
+template-go
+
+# local whatsmeow checkout + go.work created by `make dev-whatsmeow`
+.deps/
+go.work
+go.work.sum
+dist/

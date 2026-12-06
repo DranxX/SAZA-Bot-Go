@@ -59,31 +59,58 @@
 
 ## Instalasi
 
+**Kebutuhan:** Go **1.26+**, `git`, dan `ffmpeg` di `PATH`.
+
 ```bash
 git clone <repo-url> template-go
 cd template-go
 cp config.json.example config.json
-nano config.json # edit phone number
-go mod tidy
+nano config.json   # isi nomor telepon
+make setup         # cek versi Go + unduh semua module
 make run
 ```
 
-Atau build binary:
+Segitu aja setup-nya: **nggak ada folder lain yang harus di-clone di sebelah
+repo ini**. Library WhatsApp di-pin di `go.mod` sebagai referensi fork
+ber-*versi* (`go.mau.fi/whatsmeow => github.com/DranxX/whatsmeow v0.0.0-…`), jadi
+`go build` maupun `go run main.go` mengunduhnya sendiri dari GitHub ke module
+cache di mesin mana pun.
+
+### Termux / Android
 
 ```bash
-make build
-./template-go
+pkg install golang git ffmpeg
+cd ~ && git clone <repo-url> template-go && cd template-go
+cp config.json.example config.json
+make setup && make run
+```
+
+Build `android/arm64` dengan `CGO_ENABLED=0` sudah bersih — tanpa cgo, tanpa
+NDK, tanpa library sistem. SQLite (modernc), WebP (parser ANMF pure Go) dan
+semua urusan gambar pakai Go murni, jadi satu-satunya binary eksternal yang
+dibutuhkan bot adalah `ffmpeg`. (Satu-satunya target yang masih butuh cgo:
+`android/arm` 32-bit, dan Termux sudah arm64/x86_64 sejak lama.)
+
+### Binary siap pakai
+
+```bash
+make dist   # dist/template-go-{android-arm64,linux-arm64,linux-amd64,darwin-arm64,darwin-amd64}
 ```
 
 Command Makefile:
 
 | Command | Fungsi |
 |---|---|
+| `make setup` | Cek versi Go lalu unduh semua module (jalankan pertama kali) |
+| `make doctor` | Hanya cek versi/environment |
 | `make run` | Menjalankan langsung dengan `go run .` |
 | `make build` | `go mod tidy`, lalu build ke binary `template-go` |
-| `make tidy` | Merapikan dan mengunduh dependency Go |
+| `make dist` | Build lintas platform ke `dist/` (daftar platform di atas) |
+| `make dev-whatsmeow` | Clone fork whatsmeow ke `.deps/` untuk ngoprek lokal (bikin `go.work` yang di-gitignore) |
 | `make reset-session` | Menghapus database session agar login ulang |
 | `make clean` | Menghapus binary hasil build |
+
+> **Mau ngoprek whatsmeow-nya sendiri?** `make dev-whatsmeow` clone fork di commit yang di-pin ke `.deps/whatsmeow` lalu menulis `go.work` yang mengarah ke sana. `.deps/` dan `go.work` dua-duanya di-gitignore, jadi repo nggak pernah nyimpen path khusus mesin tertentu. Batalkan dengan `sh scripts/fetch-whatsmeow.sh --clean`.
 
 > `go run .` mengaktifkan watcher plugin eksperimental. Perubahan file plugin dikompilasi sebagai Go plugin pada platform yang mendukung `-buildmode=plugin`. Untuk hasil paling konsisten, restart `make run` atau build ulang setelah mengubah plugin.
 
