@@ -193,7 +193,7 @@ Kelas device dikunci saat linking. Mengubah `pairClient` pada session yang sudah
 
 ### Akun passkey
 
-Sebagian nomor mewajibkan passkey WebAuthn, bukan QR. Bot menyalakan bridge lokal, mencetak link `https://web.whatsapp.com/?drx-passkey=…`, lalu menunggu. Buka link itu di browser yang sudah memasang extension `Development/session-helper`. Berlaku untuk `qr` maupun `pairs`.
+Sebagian nomor mewajibkan passkey WebAuthn, bukan QR. Bot menyalakan bridge lokal, mencetak link `https://web.whatsapp.com/?drx-passkey=…`, lalu menunggu. Buka link itu di browser yang sudah memasang extension [Session-Helper](https://github.com/DranxX/Session-Helper). Berlaku untuk `qr` maupun `pairs`.
 
 Kalau bot jalan di VM di belakang NAT, isi `passkeyHosts` dengan alamat publik supaya link memuat alamat yang bisa dijangkau browser. Port `46405` harus terbuka.
 

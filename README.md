@@ -181,7 +181,7 @@ The class is fixed when the device is linked. Changing `pairClient` on an existi
 
 ### Passkey accounts
 
-Some numbers force a WebAuthn passkey instead of a QR. The bot starts a local bridge, prints a `https://web.whatsapp.com/?drx-passkey=…` link, and waits. Open that link in a browser with the shared `Development/session-helper` extension loaded. This works for both `qr` and `pairs`.
+Some numbers force a WebAuthn passkey instead of a QR. The bot starts a local bridge, prints a `https://web.whatsapp.com/?drx-passkey=…` link, and waits. Open that link in a browser with the [shared Session-Helper extension](https://github.com/DranxX/Session-Helper) loaded. This works for both `qr` and `pairs`.
 
 If the bot runs on a VM behind NAT, list the public address in `passkeyHosts` so the link carries an address the browser can reach. Port `46405` must be open.
 
