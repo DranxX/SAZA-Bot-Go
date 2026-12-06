@@ -121,6 +121,9 @@ Copy `config.json.example` to `config.json`. Phone numbers must contain digits o
 | `status` | string | No | `public`, `ponly`, `gonly`, or `self`. |
 | `autoread` | string | No | `enable` or `disable`. |
 | `loginMethod` | string | No | `qr` or `pairs`. |
+| `pairClient` | string | No | `web` (default), `android`, or `smb_android`. Device class advertised at link time. |
+| `pairPlatform` | string | No | `auto` (default), `e`, `9`, or `1`. Companion platform id used by pairing-code probes. |
+| `passkeyHosts` | array | No | Extra bridge addresses for passkey pairing, e.g. `["203.0.113.10"]`. |
 | `markdown` | boolean | No | A hint for plugins WhatsApp renders basic markdown natively. |
 
 Invalid values are normalized. `.set` and `.setp` update and persist `config.json` at runtime.
@@ -132,6 +135,34 @@ For QR login, set `"loginMethod": "qr"`, start the bot, and scan the terminal QR
 For phone pairing, set `"loginMethod": "pairs"` and configure `bot` or `owner`. If neither is set, the terminal asks for a number.
 
 Session data is stored in `db/session/template-session.db`. Run `make reset-session` to force a new login.
+
+### Custom session identity
+
+`pairClient` selects the device class advertised during linking:
+
+| Value | Device class | Use |
+|---|---|---|
+| `web` | companion browser | Default. The only value that links cleanly on a fresh account. |
+| `android` | phone | Personal accounts that need view-once media. |
+| `smb_android` | phone (Business) | Business accounts that need view-once media. |
+
+The class is fixed when the device is linked. Changing `pairClient` on an existing session does nothing — delete the auth state and pair again.
+
+### Passkey accounts
+
+Some numbers force a WebAuthn passkey instead of a QR. The bot starts a local bridge, prints a `https://web.whatsapp.com/?drx-passkey=…` link, and waits. Open that link in a browser with the shared `Development/session-helper` extension loaded. This works for both `qr` and `pairs`.
+
+If the bot runs on a VM behind NAT, list the public address in `passkeyHosts` so the link carries an address the browser can reach. Port `46405` must be open.
+
+### View-once (RVO)
+
+WhatsApp only fans view-once media out to phone-class companions. A `web` session receives an empty envelope with no `mediaKey`. To enable RVO, set `pairClient` to `android` (personal) or `smb_android` (Business) and re-pair; the session class cannot be converted afterwards.
+
+WhatsApp Business accounts reject the `android` identity with *"You can only link to another WhatsApp Business app"*. That is an account policy limit, not a bot bug. `smb_android` is the Business-compatible phone class.
+
+### Sharing a session
+
+`db/session/template-session.db` is a whatsmeow SQLite database. It can be copied between **SAZA-Bot-Go** and **Drx-Bot** without changes. Baileys (`db/session/session.db`) and Zapo (`.auth/state.sqlite`) use different schemas and cannot read it — those bots need their own login.
 
 
 ## Built-in Commands
@@ -152,6 +183,34 @@ Session data is stored in `db/session/template-session.db`. Run `make reset-sess
 | `.addprem <target> [duration]` | owner | Add or update premium access |
 | `.delprem <target>` | owner | Remove premium access |
 | `.listprem` | owner | List premium users and credits |
+| `.rstc [nomor\|all]` | utility | React to a message with a saved sticker (sticker annotation) |
+| `.rstc --set` / `add` / `--reset` | utility | Owner: build, extend or clear the sticker set |
+| `.rvo` / `.reveal` / `.resend` | owner | Re-send quoted media, including view-once (needs a phone-class session) |
+| `.tema <warna\|#hex>` / `bubble` / `reset` | group | Beta: change a group's wallpaper and bubble scheme (group admin) |
+| `.rawmsg` | owner | Dump the raw payload of a replied message plus its associated children |
+| `.runraw [nomor]` | owner | Re-send a `.rawmsg` dump, bundle included (live photo, HD, album) |
+
+Every command also has a detail page: `<prefix>help <command>` prints its
+category, aliases and usage.
+
+### Message inspection and replay
+
+Live photos, HD uploads, albums and photo polls are several wire messages
+linked by `messageContextInfo.messageAssociation`, so a normal dump loses half
+the picture. Reply to a message with `.rawmsg` to see the arrival payload plus
+every indexed child, then reply to that output with `.runraw` to send it all
+again:
+
+```
+.rawmsg          → JSON dump (root + children + annotations)
+.runraw          → replay the whole bundle, rewriting parent IDs
+.runraw 2        → replay only the second payload
+```
+
+See [docs/eng/message-inspection.md](docs/eng/message-inspection.md) for the
+association table, the storage layout and the known limits, and
+[docs/id/message-inspection.md](docs/id/message-inspection.md) for the
+Indonesian version.
 
 Durations support `s`, `m`, `h`, and `d`, including combinations such as `1d12h`. An omitted duration means permanent. Targets can be supplied by reply, mention, direct number, or—inside a private chat—the other participant by default.
 

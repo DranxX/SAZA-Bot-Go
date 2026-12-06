@@ -18,6 +18,20 @@ type Config struct {
 	LoginMethod string `json:"loginMethod"` // qr | pairs
 	Markdown    bool   `json:"markdown"`    // WA native markdown hint for plugins
 
+	// PairClient selects the platform identity for the session. Changing it
+	// after linking has no effect: the device class is fixed at pair time.
+	// phone-class sessions (android/smb_android) receive view-once media.
+	PairClient string `json:"pairClient"` // web | android | smb_android
+
+	// PairPlatform pins the companion_platform_id used by the pairing-code
+	// handshake: auto (probe), e (Android), 9 (other web client) or 1 (Chrome).
+	PairPlatform string `json:"pairPlatform"`
+
+	// PasskeyHosts lists addresses the browser should try for the passkey
+	// bridge, in probe order. Needed behind NAT, where the machine's own
+	// interface address is private but the browser must use the public IP.
+	PasskeyHosts []string `json:"passkeyHosts"`
+
 	Antispam    AntiSpamConfig    `json:"antispam"`
 	CommandGate CommandGateConfig `json:"commandGate"`
 }
@@ -115,6 +129,16 @@ func normalize(c *Config) {
 	if c.LoginMethod != "qr" && c.LoginMethod != "pairs" {
 		c.LoginMethod = "qr"
 	}
+	switch c.PairClient {
+	case "web", "android", "smb_android":
+	default:
+		c.PairClient = "web"
+	}
+	switch c.PairPlatform {
+	case "e", "9", "1":
+	default:
+		c.PairPlatform = "auto"
+	}
 	if c.Autoread != "enable" && c.Autoread != "disable" {
 		c.Autoread = "enable"
 	}
@@ -159,6 +183,7 @@ func defaultConfig() Config {
 		Status:      "public",
 		Autoread:    "enable",
 		LoginMethod: "qr",
+		PairClient:  "web",
 		Markdown:    true,
 	}
 }

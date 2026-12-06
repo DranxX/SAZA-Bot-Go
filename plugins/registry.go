@@ -10,10 +10,15 @@ type Plugin struct {
 	Command     []string // primary commands — the only ones shown in the menu
 	Aliases     []string // hidden alternate names, resolved by the parser but never listed
 	Description string
+	Usage       string // optional long usage text shown by `<prefix>help <command>`
 	Category    string
 	Handler     func(ctx context.Context, c *Ctx) error
 	Before      func(ctx context.Context, c *Ctx) error // optional, runs on every message
 	Parallel    bool                                    // optional: bypass the per-contact command gate (always parallel)
+	// Hidden suppresses the command in the menu when it returns true.
+	// HiddenReply is sent instead of running the handler when hidden.
+	Hidden      func() bool
+	HiddenReply string
 }
 
 var global = &Registry{

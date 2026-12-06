@@ -45,16 +45,21 @@ func infoMenuHandler(_ context.Context, c *Ctx) error {
 		"utility":     true,
 	}
 
+	// `<prefix>help <command>` shows one command in detail, which is what a new
+	// user needs for the longer commands (.tema, .rstc, .runraw).
+	if p := Get(arg); arg != "" && p != nil {
+		return c.Reply(pluginDetail(p, c.Prefix, config.Get().Name))
+	}
+
 	if !validArgs[arg] {
 		return nil
 	}
 
 	cfg := config.Get()
 	all := All()
-
 	var visible []*Plugin
 	for _, p := range all {
-		if p.Category != "hidden" && len(p.Command) > 0 {
+		if p.Category != "hidden" && len(p.Command) > 0 && !(p.Hidden != nil && p.Hidden()) {
 			visible = append(visible, p)
 		}
 	}
@@ -185,12 +190,50 @@ func infoMenuHandler(_ context.Context, c *Ctx) error {
 		lines = append(lines, "│", fmt.Sprintf("│ *%s*", sec.title))
 		for _, p := range sec.plugins {
 			formatted := formatCmds(p.Command, c.Prefix)
+			if p.Description != "" {
+				lines = append(lines, "│ ▸ "+formatted+" — "+p.Description)
+				continue
+			}
 			lines = append(lines, "│ ▸ "+formatted)
 		}
 	}
 
-	lines = append(lines, "│", fmt.Sprintf("│ _%s_", cfg.Name), "╰────────────────")
+	lines = append(lines, "│", fmt.Sprintf("│ %shelp <command> — detail satu command", c.Prefix),
+		"│", fmt.Sprintf("│ _%s_", cfg.Name), "╰────────────────")
 	return c.Reply(strings.Join(lines, "\n"))
+}
+
+// pluginDetail renders the full help for one command: names, description,
+// usage and the category it is filed under.
+func pluginDetail(p *Plugin, prefix, botName string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "╭─── %s ───\n│\n", botName)
+	fmt.Fprintf(&b, "│ *%s*\n", formatCmds(p.Command, prefix))
+	if len(p.Aliases) > 0 {
+		aliasParts := make([]string, 0, len(p.Aliases))
+		for _, a := range p.Aliases {
+			aliasParts = append(aliasParts, prefix+a)
+		}
+		fmt.Fprintf(&b, "│ Alias: %s\n", strings.Join(aliasParts, ", "))
+	}
+	fmt.Fprintf(&b, "│ Kategori: %s\n", capitalize(p.Category))
+	if p.Description != "" {
+		fmt.Fprintf(&b, "│\n│ %s\n", p.Description)
+	}
+	if p.Usage != "" {
+		fmt.Fprintf(&b, "│\n│ *Cara pakai*\n%s\n", indentLines(strings.ReplaceAll(p.Usage, "{p}", prefix), "│ "))
+	}
+	b.WriteString("╰────────────────")
+	return b.String()
+}
+
+// indentLines prefixes every line of s with marker.
+func indentLines(s, marker string) string {
+	lines := strings.Split(s, "\n")
+	for i, line := range lines {
+		lines[i] = marker + line
+	}
+	return strings.Join(lines, "\n")
 }
 
 func formatCmds(cmds []string, prefix string) string {

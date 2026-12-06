@@ -123,6 +123,9 @@ Salin `config.json.example` menjadi `config.json`, lalu isi nomor dengan digit s
 | `status` | string | Tidak | `public`, `ponly`, `gonly`, atau `self`. |
 | `autoread` | string | Tidak | `enable` atau `disable`. |
 | `loginMethod` | string | Tidak | `qr` atau `pairs`. |
+| `pairClient` | string | Tidak | `web` (default), `android`, atau `smb_android`. Kelas device saat linking. |
+| `pairPlatform` | string | Tidak | `auto` (default), `e`, `9`, atau `1`. Platform id untuk pairing code. |
+| `passkeyHosts` | array | Tidak | Alamat tambahan untuk bridge passkey, mis. `["203.0.113.10"]`. |
 | `markdown` | boolean | Tidak | Hint untuk plugin WhatsApp mendukung markdown dasar secara native. |
 
 Nilai config dinormalisasi ketika dimuat. Prefix kosong menjadi `.`, status tidak valid menjadi `public`, dan metode login tidak valid menjadi `qr`. Command `.set` dan `.setp` memperbarui sekaligus menyimpan `config.json`.
@@ -149,6 +152,34 @@ Session tersimpan di `db/session/template-session.db`. Untuk memaksa login ulang
 make reset-session
 ```
 
+### Custom session identity
+
+`pairClient` menentukan kelas device yang didaftarkan saat linking:
+
+| Nilai | Kelas | Kegunaan |
+|---|---|---|
+| `web` | companion browser | Default. Satu-satunya nilai yang langsung berhasil di akun baru. |
+| `android` | phone | Akun personal yang butuh media view-once. |
+| `smb_android` | phone (Business) | Akun Business yang butuh media view-once. |
+
+Kelas device dikunci saat linking. Mengubah `pairClient` pada session yang sudah ada tidak berpengaruh — hapus auth state lalu pair ulang.
+
+### Akun passkey
+
+Sebagian nomor mewajibkan passkey WebAuthn, bukan QR. Bot menyalakan bridge lokal, mencetak link `https://web.whatsapp.com/?drx-passkey=…`, lalu menunggu. Buka link itu di browser yang sudah memasang extension `Development/session-helper`. Berlaku untuk `qr` maupun `pairs`.
+
+Kalau bot jalan di VM di belakang NAT, isi `passkeyHosts` dengan alamat publik supaya link memuat alamat yang bisa dijangkau browser. Port `46405` harus terbuka.
+
+### View-once (RVO)
+
+WhatsApp hanya mengirim media view-once ke companion berkelas phone. Session `web` hanya menerima envelope kosong tanpa `mediaKey`. Untuk mengaktifkan RVO, set `pairClient` ke `android` (personal) atau `smb_android` (Business), lalu pair ulang — kelas session tidak bisa dikonversi setelah terdaftar.
+
+Akun WhatsApp Business menolak identitas `android` dengan pesan *"Anda hanya bisa menautkan ke aplikasi WhatsApp Business yang lain"*. Itu batas kebijakan akun, bukan bug bot. `smb_android` adalah kelas phone yang kompatibel dengan Business.
+
+### Berbagi session
+
+`db/session/template-session.db` adalah database SQLite whatsmeow. File ini bisa dicopy antara **SAZA-Bot-Go** dan **Drx-Bot** tanpa perubahan. Baileys (`db/session/session.db`) dan Zapo (`.auth/state.sqlite`) memakai skema berbeda dan tidak bisa membacanya — bot tersebut perlu login sendiri.
+
 ## Command Bawaan
 
 | Command | Kategori | Keterangan |
@@ -167,6 +198,33 @@ make reset-session
 | `.addprem <target> [durasi]` | owner | Menambah atau memperbarui premium |
 | `.delprem <target>` | owner | Menghapus premium |
 | `.listprem` | owner | Daftar premium dan kredit |
+| `.rstc [nomor\|all]` | utility | React pesan pakai sticker tersimpan (sticker annotation) |
+| `.rstc --set` / `add` / `--reset` | utility | Owner: menyusun, menambah, atau menghapus set sticker |
+| `.rvo` / `.reveal` / `.resend` | owner | Kirim ulang media yang di-reply, termasuk view-once (butuh session kelas phone) |
+| `.tema <warna\|#hex>` / `bubble` / `reset` | group | Beta: ubah wallpaper dan skema bubble grup (admin grup) |
+| `.rawmsg` | owner | Dump payload mentah pesan yang di-reply beserta pasangannya |
+| `.runraw [nomor]` | owner | Kirim ulang hasil `.rawmsg`, termasuk bundle (live photo, HD, album) |
+
+Setiap command juga punya halaman detail: `<prefix>help <command>` menampilkan
+kategori, alias, dan cara pakainya.
+
+### Inspeksi dan replay pesan
+
+Live photo, upload HD, album, dan photo poll itu beberapa pesan wire yang
+dihubungkan `messageContextInfo.messageAssociation`, jadi dump biasa kehilangan
+separuh gambaran. Reply pesan dengan `.rawmsg` untuk melihat payload saat pesan
+tiba plus semua anak yang ter-index, lalu reply output itu dengan `.runraw` untuk
+mengirim semuanya lagi:
+
+```
+.rawmsg          → dump JSON (root + anak + annotation)
+.runraw          → kirim ulang seluruh bundle, ID parent ditulis ulang
+.runraw 2        → kirim payload kedua saja
+```
+
+Detail tabel association, layout penyimpanan, dan batasannya ada di
+[docs/id/message-inspection.md](docs/id/message-inspection.md), versi Inggrisnya
+di [docs/eng/message-inspection.md](docs/eng/message-inspection.md).
 
 Durasi mendukung gabungan `s`, `m`, `h`, dan `d`, misalnya `30m`, `12h`, atau `1d12h`. Tanpa durasi berarti permanen.
 

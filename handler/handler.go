@@ -49,15 +49,25 @@ var (
 )
 
 // FetchBlocklist fetches the blocklist from WhatsApp and updates the cache.
+// Empty dhash always re-fetches; Items carry both LID and PN identities and
+// both are cached since message senders may surface under either one.
 func FetchBlocklist(client *whatsmeow.Client) (map[string]bool, error) {
-	bl, err := client.GetBlocklist(context.Background())
+	bl, err := client.GetBlocklist(context.Background(), "")
 	if err != nil {
 		return nil, err
 	}
 	blocklistMu.Lock()
-	blocklistCache = make(map[string]bool, len(bl.JIDs))
-	for _, jid := range bl.JIDs {
-		blocklistCache[jid.User] = true
+	blocklistCache = make(map[string]bool, len(bl.Items))
+	for _, item := range bl.Items {
+		if !item.Active {
+			continue
+		}
+		if item.PN.User != "" {
+			blocklistCache[item.PN.User] = true
+		}
+		if item.LID.User != "" {
+			blocklistCache[item.LID.User] = true
+		}
 	}
 	blocklistTTL = time.Now().UnixMilli()
 	blocklistMu.Unlock()
@@ -83,6 +93,24 @@ func mapGroupParticipantsLids(groupMeta *types.GroupInfo) {
 			store.MapLidToPhone(cleanLid, cleanPhone)
 		}
 	}
+}
+
+// participantMatches reports whether a group participant is the identity
+// described by phone and/or lid. Modern groups address members by LID, so
+// comparing only p.JID.User silently turned real admins into "not admin".
+func participantMatches(p types.GroupParticipant, phone, lid string) bool {
+	for _, id := range []string{p.JID.User, p.PhoneNumber.User, p.LID.User} {
+		if id == "" {
+			continue
+		}
+		if phone != "" && id == phone {
+			return true
+		}
+		if lid != "" && id == lid {
+			return true
+		}
+	}
+	return false
 }
 
 // FetchGroupMetadata fetches group metadata from WhatsApp and caches it.
@@ -147,6 +175,23 @@ func Handle(client *whatsmeow.Client, evt *events.Message) {
 		lib.Debugf("dedup: dropped repeat %s | %s", evt.Info.ID, evt.Info.PushName)
 		return
 	}
+
+	// Quoted sound stickers arrive without their audio attachment; index the
+	// descriptor now so .tovid can still download the sound later.
+	plugins.RememberAudioStickerFromMessage(evt.Info.ID, evt.Message)
+
+	// Snapshot every incoming message's original payload before any early
+	// return: quoted copies are normalized/stripped by WhatsApp, so the arrival
+	// payload is the only faithful source for .rawmsg and sound-sticker audio.
+	plugins.RememberMedia(evt.Info.ID, evt.Message)
+
+	// Sticker annotations only reference their parent message, so they are
+	// indexed separately for .rawmsg.
+	plugins.RememberAnnotation(evt.Message)
+
+	// Live photos, HD dual uploads and albums arrive as separate messages that
+	// point at a parent key; index them so .rawmsg/.runraw see the whole bundle.
+	plugins.RememberAssociated(evt.Info.ID, evt.Message)
 
 	rawMsg := evt.Message
 	if rawMsg.GetEphemeralMessage() != nil {
@@ -230,14 +275,20 @@ func Handle(client *whatsmeow.Client, evt *events.Message) {
 		}
 
 		if groupMeta != nil {
+			botPhone, botLid := "", ""
+			if client.Store.ID != nil {
+				botPhone = client.Store.ID.User
+			}
+			botLid = client.Store.LID.User
 			for _, p := range groupMeta.Participants {
-				if p.IsAdmin || p.IsSuperAdmin {
-					if p.JID.User == senderPhone {
-						isGroupAdmin = true
-					}
-					if client.Store.ID != nil && p.JID.User == client.Store.ID.User {
-						isBotGroupAdmin = true
-					}
+				if !p.IsAdmin && !p.IsSuperAdmin {
+					continue
+				}
+				if participantMatches(p, senderPhone, senderLid) {
+					isGroupAdmin = true
+				}
+				if participantMatches(p, botPhone, botLid) {
+					isBotGroupAdmin = true
 				}
 			}
 		}
@@ -272,6 +323,23 @@ func Handle(client *whatsmeow.Client, evt *events.Message) {
 
 	// Log: [tag] preview | sender
 	if msgType == "reactionMessage" || msgType == "stickerMessage" || msgType == "protocolMessage" {
+		// Sticker messages are dropped above all command dispatch, so an owner
+		// sticker is captured here — but only while a .rstc --set flow is armed.
+		// A casual sticker must never replace the saved react set, and the flow
+		// works in groups too (that is where a group reaction is needed most).
+		if msgType == "stickerMessage" && isOwner {
+			if explicit, hasAudio, count := plugins.HandleOwnerSticker(evt.Message, senderPhone, isGroup); explicit {
+				kind := "Sticker"
+				if hasAudio {
+					kind = "Sticker audio"
+				}
+				if count > 1 {
+					_ = c.Replyf("✅ %s react tersimpan (%d/%d).", kind, count, plugins.MaxReactStickers())
+				} else {
+					_ = c.Replyf("✅ %s react tersimpan.", kind)
+				}
+			}
+		}
 		return
 	}
 	tag := "msg"
@@ -306,6 +374,14 @@ func Handle(client *whatsmeow.Client, evt *events.Message) {
 		if senderPhone != botPhone && senderPhone != ownerPhone {
 			return
 		}
+	}
+
+	// Per-group self mode: groups recorded in the DB only serve the owner (or
+	// the bot itself). Validated against the full group JID; other groups are
+	// unaffected. Dropped silently so the gate never leaks its own existence.
+	if isGroup && !isOwner && senderPhone != botPhone && store.IsSelfGroup(chat.String()) {
+		lib.Debugf("self-group %s: command from %s ignored", chat.String(), senderPhone)
+		return
 	}
 
 	for _, p := range plugins.All() {
@@ -346,6 +422,15 @@ func Handle(client *whatsmeow.Client, evt *events.Message) {
 
 	plugin := plugins.Get(cmdName)
 	if plugin == nil {
+		return
+	}
+
+	// Compiled-in feature gate: hidden commands are absent from the menu and
+	// never reach their handler, so a binary deployment needs no extra files.
+	if plugin.Hidden != nil && plugin.Hidden() {
+		if plugin.HiddenReply != "" {
+			_ = c.Reply(plugin.HiddenReply)
+		}
 		return
 	}
 

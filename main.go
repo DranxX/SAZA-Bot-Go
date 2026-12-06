@@ -3,6 +3,9 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -15,6 +18,7 @@ import (
 	"template-go/config"
 	"template-go/handler"
 	"template-go/lib"
+	"template-go/pairing"
 	"template-go/plugins"
 	"template-go/store"
 	"time"
@@ -22,6 +26,7 @@ import (
 	"github.com/mdp/qrterminal/v3"
 	"go.mau.fi/whatsmeow"
 	waProto "go.mau.fi/whatsmeow/proto/waE2E"
+	waStore "go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/store/sqlstore"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
@@ -46,6 +51,10 @@ var (
 	sqlContainer      *sqlstore.Container
 	reconnectTimer    *time.Timer
 	lastReconnectTime time.Time
+
+	// Passkey ceremonies are single-flight: a new request replaces the old one.
+	closeCeremonyMu sync.Mutex
+	activeCeremony  *pairing.Server
 )
 
 func init() {
@@ -71,6 +80,7 @@ func main() {
 		os.Exit(1)
 	}
 	cfg := config.Get()
+	pairing.ExtraHosts = cfg.PasskeyHosts
 
 	for _, arg := range os.Args {
 		if arg == "--debug" {
@@ -227,6 +237,16 @@ func main() {
 	_ = os.MkdirAll("db/premium", 0755)
 	store.InitBanned(filepath.Join("db", "banned", "banned.db"))
 	store.InitPremium(filepath.Join("db", "premium", "premium.db"))
+	store.InitAudioSticker(filepath.Join("db", "sticker", "audio-descriptors.db"))
+	store.InitMediaDescriptor(filepath.Join("db", "media", "descriptors.db"))
+	store.InitSelfGroup(filepath.Join("db", "self", "self-groups.db"))
+	store.InitReactSticker(filepath.Join("db", "sticker", "react-sticker.db"))
+
+	// Rebuild the associated-message index (live photos, HD pairs, albums) so a
+	// message captured before this process started can still be replayed.
+	if restored := plugins.BackfillAssociated(10000); restored > 0 {
+		lib.LogTag("ASSOC", "%d pasangan pesan (live photo/album/HD) di-index ulang dari store", restored)
+	}
 
 	fmt.Println()
 	fmt.Println("╭──────────────────────────────╮")
@@ -258,6 +278,104 @@ func main() {
 	}
 }
 
+// handlePasskeyRequest starts a local bridge so the browser on web.whatsapp.com
+// can produce the WebAuthn assertion the server demands. Without this the QR
+// channel simply stalls and the user sees no next step.
+func handlePasskeyRequest(cli *whatsmeow.Client, req *events.PairPasskeyRequest) {
+	if req == nil || req.PublicKey == nil {
+		fmt.Println("[PASSKEY] Server requested a passkey but sent no challenge")
+		return
+	}
+	closeCeremonyMu.Lock()
+	if activeCeremony != nil {
+		activeCeremony.Close()
+		activeCeremony = nil
+	}
+	closeCeremonyMu.Unlock()
+
+	srv, err := pairing.NewServer()
+	if err != nil {
+		fmt.Println("[PASSKEY] Failed to start ceremony server:", err)
+		return
+	}
+	ctx := context.Background()
+	token, err := srv.Begin(req.PublicKey, func(resp *types.WebAuthnResponse) error {
+		return cli.SendPasskeyResponse(ctx, resp)
+	}, func() error {
+		return cli.SendPasskeyConfirmation(ctx)
+	})
+	if err != nil {
+		srv.Close()
+		fmt.Println("[PASSKEY] Failed to register ceremony:", err)
+		return
+	}
+
+	fmt.Println()
+	fmt.Println("╭──────────────────────────────────────────────────────────────────╮")
+	fmt.Println("│  PASSKEY REQUIRED — this account cannot link with a QR code only  │")
+	fmt.Println("╰──────────────────────────────────────────────────────────────────╯")
+	fmt.Println("1. Check the bridge is reachable from the browser:")
+	for _, base := range srv.Bases() {
+		fmt.Printf("     %s/passkey-health\n", base)
+	}
+	fmt.Println("   A green 'reachable' page means that address works.")
+	fmt.Println("   If the bot runs on a VM, use the VM address above — localhost on")
+	fmt.Println("   this PC points to the PC itself, not to the VM.")
+	fmt.Println()
+	fmt.Println("2. Then open this pairing link:")
+	linkPayload, _ := json.Marshal(map[string]any{
+		"bases": srv.Bases(),
+		"token": token,
+	})
+	fmt.Printf("     https://web.whatsapp.com/?drx-passkey=%s\n",
+		base64.RawURLEncoding.EncodeToString(linkPayload))
+	fmt.Println()
+	fmt.Println("   Requires the helper extension: chrome://extensions → Developer mode")
+	fmt.Println("   → Load unpacked → Development/session-helper/ (shared by all bots).")
+	fmt.Println("Waiting for the browser...")
+
+	closeCeremonyMu.Lock()
+	activeCeremony = srv
+	closeCeremonyMu.Unlock()
+
+	pairing.Debugf = lib.Debugf
+	go watchCeremony(srv, token)
+}
+
+func watchCeremony(srv *pairing.Server, token string) {
+	defer func() {
+		closeCeremonyMu.Lock()
+		if activeCeremony == srv {
+			activeCeremony = nil
+		}
+		closeCeremonyMu.Unlock()
+	}()
+	lastStage := pairing.StageChallenge
+	for {
+		time.Sleep(time.Second)
+		st := srv.State(token)
+		if st.Stage == pairing.StageError {
+			fmt.Println("[PASSKEY] Failed:", st.Error)
+			fmt.Println("[PASSKEY] The QR channel will request a new passkey shortly")
+			srv.Close()
+			return
+		}
+		if st.Stage == lastStage {
+			continue
+		}
+		lastStage = st.Stage
+		switch st.Stage {
+		case pairing.StageConfirm:
+			fmt.Printf("[PASSKEY] Code from WhatsApp: %s\n", st.Code)
+			fmt.Println("[PASSKEY] Confirm it in the browser panel")
+		case pairing.StageConfirmed:
+			lib.LogTag("PASSKEY", "✓ Confirmed — finishing pairing")
+			srv.Close()
+			return
+		}
+	}
+}
+
 func connectToWhatsApp() {
 	reconnectMu.Lock()
 	if isConnecting {
@@ -273,6 +391,21 @@ func connectToWhatsApp() {
 	}()
 
 	cfg := config.Get()
+	lib.SetClientMode(cfg.PairClient)
+	switch cfg.PairClient {
+	case "android":
+		waStore.UseAndroidClient()
+	case "smb_android":
+		waStore.UseSMBAndroidClient()
+	default:
+		waStore.UseWebCompanion()
+	}
+	fmt.Printf("[SESSION] client identity: %s\n", cfg.PairClient)
+	if cfg.PairClient != "web" && cfg.LoginMethod == "qr" {
+		fmt.Println("[SESSION] WARNING: a phone-class identity on the web transport is")
+		fmt.Println("[SESSION] rejected with 401 before a QR is issued. Set pairClient=web")
+		fmt.Println("[SESSION] unless you are deliberately testing view-once support.")
+	}
 
 	if sqlContainer != nil {
 		sqlContainer.Close()
@@ -308,9 +441,39 @@ func connectToWhatsApp() {
 				phone = cleanPhone(askInput("[PAIRING] Enter phone number (e.g. 6281234567890): "))
 			}
 			fmt.Printf("[PAIRING] Requesting code for +%s...\n", phone)
-			code, pErr := client.PairPhone(context.Background(), phone, true, whatsmeow.PairClientChrome, "Chrome (Linux)")
+			candidates := []pairing.Platform{pairing.WebControl}
+			if cfg.PairClient != "web" {
+				candidates = pairing.ResolvePlatforms(cfg.PairPlatform)
+			}
+			fmt.Printf("[PAIRING] client=%s, probing %d platform candidate(s)\n", cfg.PairClient, len(candidates))
+			var code string
+			var pErr error
+			for i, cand := range candidates {
+				code, pErr = client.PairPhone(context.Background(), phone, true, cand.Client, cand.Display)
+				if pErr == nil {
+					fmt.Printf("[PAIRING] platform id=%s display=%q accepted\n", cand.Client, cand.Display)
+					break
+				}
+				var iqErr *whatsmeow.IQError
+				if errors.As(pErr, &iqErr) && iqErr.RawNode != nil {
+					fmt.Printf("[PAIRING] platform id=%s display=%q rejected: %s\n", cand.Client, cand.Display, iqErr.RawNode)
+				} else {
+					fmt.Printf("[PAIRING] platform id=%s display=%q failed: %v\n", cand.Client, cand.Display, pErr)
+				}
+				// Rate limiting is per number, so another candidate would only
+				// extend the cooldown.
+				if errors.Is(pErr, whatsmeow.ErrIQRateOverLimit) || i == len(candidates)-1 {
+					break
+				}
+				fmt.Println("[PAIRING] Trying next platform id...")
+			}
 			if pErr != nil {
-				fmt.Println("[PAIRING] Failed:", pErr)
+				if errors.Is(pErr, whatsmeow.ErrIQRateOverLimit) {
+					fmt.Println("[PAIRING] Nomor ini kena rate limit WhatsApp (429).")
+					fmt.Println("[PAIRING] Tunggu 30-60 menit, lalu jalankan bot lagi.")
+				} else {
+					fmt.Println("[PAIRING] Failed:", pErr)
+				}
 				return
 			}
 			fmt.Println()
@@ -327,7 +490,14 @@ func connectToWhatsApp() {
 			}
 			fmt.Println("[SESSION] Scan the QR code below:")
 			qrCount := 0
+			// Once the server switches to passkey pairing, QR rotation must stop
+			// or the fresh QR cancels the live ceremony.
+			passkeyPending := false
 			for evt := range qrChan {
+				if passkeyPending && evt.Event == "code" {
+					lib.Debugf("ignoring QR rotation while a passkey ceremony is pending")
+					continue
+				}
 				if evt.Event == "code" {
 					qrCount++
 					if qrCount > maxQRRetries {
@@ -339,6 +509,12 @@ func connectToWhatsApp() {
 					}
 					fmt.Printf("\n[QR] %d/%d\n", qrCount, maxQRRetries)
 					qrterminal.GenerateHalfBlock(evt.Code, qrterminal.L, os.Stdout)
+				} else if evt.Event == whatsmeow.QRChannelEventPasskeyRequest {
+					passkeyPending = true
+					handlePasskeyRequest(client, evt.PasskeyRequest)
+				} else if evt.Event == whatsmeow.QRChannelEventPasskeyResponse {
+					fmt.Printf("[PASSKEY] Server returned code %s — confirm it matches your phone\n",
+						evt.PasskeyConfirmation.Code)
 				} else {
 					fmt.Println("[QR] Result:", evt.Event)
 				}
@@ -361,6 +537,27 @@ func connectToWhatsApp() {
 
 func eventHandler(rawEvt interface{}) {
 	switch evt := rawEvt.(type) {
+
+	// Passkey pairing arrives as a notification, not through the QR channel, so
+	// code-pairing ("pairs" login method) must handle it here or the ceremony
+	// dies silently and the phone shows "Gagal menautkan perangkat".
+	case *events.PairPasskeyRequest:
+		handlePasskeyRequest(client, evt)
+
+	case *events.PairPasskeyConfirmation:
+		// SkipHandoffUX only means the code need not be shown; the confirmation
+		// still has to be sent or the pairing never completes.
+		if !evt.SkipHandoffUX {
+			fmt.Printf("[PASSKEY] Server code %s — it should match your phone\n", evt.Code)
+		}
+		if err := client.SendPasskeyConfirmation(context.Background()); err != nil {
+			fmt.Println("[PASSKEY] SendPasskeyConfirmation failed:", err)
+		} else {
+			fmt.Println("[PASSKEY] Confirmed — waiting for the phone to finish pairing...")
+		}
+
+	case *events.PairPasskeyError:
+		fmt.Println("[PASSKEY] Pairing passkey failed:", evt.Error)
 
 	case *events.Connected:
 		reconnectMu.Lock()
@@ -417,6 +614,11 @@ func eventHandler(rawEvt interface{}) {
 	case *events.GroupInfo:
 		handler.ClearGroupCache(evt.JID)
 		lib.LogTag("CACHE", "Group info updated, invalidated cache for %s", evt.JID)
+
+	case *events.MediaRetry:
+		// The sender's phone re-uploaded a media descriptor we asked for; hand it
+		// to whoever is waiting (.rvo on a view-once message).
+		lib.DispatchMediaRetry(evt)
 
 	case *events.CallOffer:
 		if evt.GroupJID.IsEmpty() && client != nil {

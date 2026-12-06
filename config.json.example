@@ -6,6 +6,9 @@
   "status": "public",
   "autoread": "enable",
   "loginMethod": "qr",
+  "pairClient": "web",
+  "pairPlatform": "auto",
+  "passkeyHosts": [],
   "markdown": true,
   "antispam": {
     "enabled": "enable",

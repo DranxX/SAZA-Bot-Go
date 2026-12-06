@@ -877,6 +877,14 @@ func (r *RichComposer) AssembleMessage(evt *events.Message) *waProto.Message {
 }
 
 func (r *RichComposer) DispatchMessage(ctx context.Context, to types.JID, evt *events.Message) error {
+	_, _, err := r.DispatchMessageResponse(ctx, to, evt)
+	return err
+}
+
+// DispatchMessageResponse sends the composed message and returns the send
+// response plus the assembled message, so callers can cache the original
+// payload under its ID.
+func (r *RichComposer) DispatchMessageResponse(ctx context.Context, to types.JID, evt *events.Message) (whatsmeow.SendResponse, *waProto.Message, error) {
 	r.executeMediaQueue(ctx)
 	for i, sec := range r.layouts {
 		r.layouts[i] = traverseAndProcessLayoutMedia(ctx, r.agent, sec)
@@ -902,10 +910,10 @@ func (r *RichComposer) DispatchMessage(ctx context.Context, to types.JID, evt *e
 		},
 	}
 
-	_, err := r.agent.SendMessage(ctx, to, msg, whatsmeow.SendRequestExtra{
+	resp, err := r.agent.SendMessage(ctx, to, msg, whatsmeow.SendRequestExtra{
 		AdditionalNodes: &additionalNodes,
 	})
-	return err
+	return resp, msg, err
 }
 
 func (r *RichComposer) AppendTextSegment(text string) *RichComposer {

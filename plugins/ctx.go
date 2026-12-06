@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"template-go/lib"
 	"template-go/store"
 	"time"
 
@@ -74,19 +75,28 @@ type QuotedInfo struct {
 
 // Reply sends a text message quoted to the current message.
 func (c *Ctx) Reply(text string) error {
-	msg := buildQuotedText(text, c.Event)
-	_, err := c.Client.SendMessage(context.Background(), c.Chat, msg)
+	_, err := c.sendTracked(buildQuotedText(text, c.Event))
 	return err
 }
 
 // ReplyID sends a quoted text message and returns the message ID.
 func (c *Ctx) ReplyID(text string) (string, error) {
-	msg := buildQuotedText(text, c.Event)
-	resp, err := c.Client.SendMessage(context.Background(), c.Chat, msg)
+	resp, err := c.sendTracked(buildQuotedText(text, c.Event))
 	if err != nil {
 		return "", err
 	}
 	return resp.ID, nil
+}
+
+// sendTracked sends a message and caches its original payload under the
+// returned ID, so replying .rawmsg to the bot's own message dumps the real
+// payload instead of WhatsApp's normalized quoted copy.
+func (c *Ctx) sendTracked(msg *waProto.Message) (whatsmeow.SendResponse, error) {
+	resp, err := c.Client.SendMessage(context.Background(), c.Chat, msg)
+	if err == nil && resp.ID != "" {
+		RememberMedia(resp.ID, msg)
+	}
+	return resp, err
 }
 
 // Edit edits a previously sent message by ID.
@@ -188,6 +198,11 @@ func (c *Ctx) SendDocument(data []byte, mime, filename string) error {
 
 // SendVideo uploads bytes and sends them as a video with an optional caption.
 func (c *Ctx) SendVideo(data []byte, mime, caption string) error {
+	return c.SendVideoThumb(data, mime, caption, nil)
+}
+
+// SendVideoThumb is SendVideo with an explicit JPEG thumbnail.
+func (c *Ctx) SendVideoThumb(data []byte, mime, caption string, thumb []byte) error {
 	uploaded, err := c.Client.Upload(context.Background(), data, whatsmeow.MediaVideo)
 	if err != nil {
 		return fmt.Errorf("upload failed: %w", err)
@@ -202,6 +217,7 @@ func (c *Ctx) SendVideo(data []byte, mime, caption string) error {
 			FileLength:    proto.Uint64(uint64(len(data))),
 			Mimetype:      proto.String(mime),
 			Caption:       proto.String(caption),
+			JPEGThumbnail: thumb,
 			ContextInfo: &waProto.ContextInfo{
 				StanzaID:      proto.String(c.Event.Info.ID),
 				Participant:   proto.String(c.SenderJID.String()),
@@ -211,6 +227,136 @@ func (c *Ctx) SendVideo(data []byte, mime, caption string) error {
 	}
 	_, err = c.Client.SendMessage(context.Background(), c.Chat, msg)
 	return err
+}
+
+// SendMP4GIF sends an MP4 that WhatsApp renders as an inline looping GIF.
+func (c *Ctx) SendMP4GIF(data []byte) error { return c.SendVideoPlayback(data, true) }
+
+// SendVideoPlayback sends an MP4 with the gif-playback flag toggled. A
+// thumbnail is generated locally so the bubble is not blank before download.
+func (c *Ctx) SendVideoPlayback(data []byte, gif bool) error {
+	uploaded, err := c.Client.Upload(context.Background(), data, whatsmeow.MediaVideo)
+	if err != nil {
+		return fmt.Errorf("upload failed: %w", err)
+	}
+	_, err = c.Client.SendMessage(context.Background(), c.Chat, &waProto.Message{VideoMessage: &waProto.VideoMessage{
+		URL:              proto.String(uploaded.URL),
+		DirectPath:       proto.String(uploaded.DirectPath),
+		MediaKey:         uploaded.MediaKey,
+		FileEncSHA256:    uploaded.FileEncSHA256,
+		FileSHA256:       uploaded.FileSHA256,
+		FileLength:       proto.Uint64(uint64(len(data))),
+		Mimetype:         proto.String("video/mp4"),
+		GifPlayback:      proto.Bool(gif),
+		StreamingSidecar: uploaded.StreamingSidecar,
+		JPEGThumbnail:    videoThumbnail(data),
+		ContextInfo: &waProto.ContextInfo{
+			StanzaID:      proto.String(c.Event.Info.ID),
+			Participant:   proto.String(c.SenderJID.String()),
+			QuotedMessage: c.Event.Message,
+		},
+	}})
+	return err
+}
+
+// SendSticker uploads WebP bytes and sends them as a sticker.
+func (c *Ctx) SendSticker(data []byte, animated bool) error {
+	uploaded, err := c.Client.UploadSticker(context.Background(), data)
+	if err != nil {
+		return fmt.Errorf("upload failed: %w", err)
+	}
+	now := time.Now()
+	msg := &waProto.Message{StickerMessage: &waProto.StickerMessage{
+		URL:               proto.String(uploaded.URL),
+		DirectPath:        proto.String(uploaded.DirectPath),
+		MediaKey:          uploaded.MediaKey,
+		FileEncSHA256:     uploaded.FileEncSHA256,
+		FileSHA256:        uploaded.FileSHA256,
+		FileLength:        proto.Uint64(uint64(len(data))),
+		Mimetype:          proto.String("image/webp"),
+		Width:             proto.Uint32(512),
+		Height:            proto.Uint32(512),
+		IsAnimated:        proto.Bool(animated || isAnimatedWebP(data)),
+		StickerSentTS:     proto.Int64(now.UnixMilli()),
+		MediaKeyTimestamp: proto.Int64(now.Unix()),
+		ContextInfo: &waProto.ContextInfo{
+			StanzaID:      proto.String(c.Event.Info.ID),
+			Participant:   proto.String(c.SenderJID.String()),
+			QuotedMessage: c.Event.Message,
+		},
+	}}
+	_, err = c.Client.SendMessage(context.Background(), c.Chat, msg)
+	return err
+}
+
+// SendAudioSticker sends a sound sticker: a WebP sticker with an opus audio
+// attachment plus the waveform clients need to offer playback.
+func (c *Ctx) SendAudioSticker(sticker, audio []byte, animated bool, audioMime string, seconds, width, height uint32) error {
+	stickerUpload, err := c.Client.UploadSticker(context.Background(), sticker)
+	if err != nil {
+		return fmt.Errorf("sticker upload failed: %w", err)
+	}
+	audioUpload, err := c.Client.Upload(context.Background(), audio, whatsmeow.MediaAudio)
+	if err != nil {
+		return fmt.Errorf("audio upload failed: %w", err)
+	}
+	now := time.Now()
+	// Sound-sticker audio is voice-note shaped on real devices (PTT + waveform).
+	audioMsg := audioMessage(audioUpload, uint64(len(audio)), audioMime, true)
+	audioMsg.Seconds = proto.Uint32(seconds)
+	audioMsg.MediaKeyTimestamp = proto.Int64(now.Unix())
+	// Real sound stickers carry a waveform; clients key the audio player off
+	// it, so attach the same 64-bucket shape instead of sending audio bare.
+	if wave, err := lib.AudioWaveform(audio); err == nil {
+		audioMsg.Waveform = wave
+	} else {
+		lib.Debugf("sound sticker waveform: %v", err)
+	}
+	inner := &waProto.Message{StickerMessage: &waProto.StickerMessage{
+		URL:               proto.String(stickerUpload.URL),
+		DirectPath:        proto.String(stickerUpload.DirectPath),
+		MediaKey:          stickerUpload.MediaKey,
+		FileEncSHA256:     stickerUpload.FileEncSHA256,
+		FileSHA256:        stickerUpload.FileSHA256,
+		FileLength:        proto.Uint64(uint64(len(sticker))),
+		Mimetype:          proto.String("image/webp"),
+		Width:             proto.Uint32(width),
+		Height:            proto.Uint32(height),
+		IsAnimated:        proto.Bool(animated || isAnimatedWebP(sticker)),
+		IsAvatar:          proto.Bool(false),
+		IsAiSticker:       proto.Bool(false),
+		IsLottie:          proto.Bool(false),
+		Premium:           proto.Int32(0),
+		StickerSentTS:     proto.Int64(now.UnixMilli()),
+		MediaKeyTimestamp: proto.Int64(now.Unix()),
+		Audio:             &waProto.StickerMessage_AudioMessage{AudioMessage: audioMsg},
+	}}
+	// No quote context on purpose: WhatsApp strips the audio attachment from
+	// QUOTED sound stickers, and a sound sticker sent as a quote-reply arrives
+	// silent at the recipient. Plain stickerMessage, unquoted, like phones send.
+	resp, err := c.Client.SendMessage(context.Background(), c.Chat, &waProto.Message{StickerMessage: inner.StickerMessage})
+	if err == nil {
+		// Quoted replies strip the audio attachment, so keep its descriptor
+		// under the sent message ID for .tovid.
+		RememberAudioSticker(resp.ID, inner.StickerMessage)
+		RememberMedia(resp.ID, inner)
+	}
+	return err
+}
+
+// audioMessage builds the shared AudioMessage descriptor from an upload.
+func audioMessage(uploaded whatsmeow.UploadResponse, size uint64, mime string, ptt bool) *waProto.AudioMessage {
+	return &waProto.AudioMessage{
+		URL:              proto.String(uploaded.URL),
+		DirectPath:       proto.String(uploaded.DirectPath),
+		MediaKey:         uploaded.MediaKey,
+		FileEncSHA256:    uploaded.FileEncSHA256,
+		FileSHA256:       uploaded.FileSHA256,
+		FileLength:       proto.Uint64(size),
+		Mimetype:         proto.String(mime),
+		PTT:              proto.Bool(ptt),
+		StreamingSidecar: uploaded.StreamingSidecar,
+	}
 }
 
 // SendAudio uploads bytes and sends them as an audio/voice message.
@@ -341,6 +487,45 @@ func (c *Ctx) DownloadQuotedMedia() ([]byte, string, error) {
 	return downloadFromMsg(c.Client, c.Quoted.Message)
 }
 
+// DownloadAudioSticker downloads both halves of a sound sticker and reports the
+// metadata needed to re-send it.
+func (c *Ctx) DownloadAudioSticker(msg *waProto.Message) (sticker, audio []byte, animated bool, seconds, width, height uint32, err error) {
+	inner := audioStickerContent(msg)
+	if inner == nil && msg != nil && msg.GetAudioStickerMessage() != nil && msg.GetAudioStickerMessage().GetMessage() != nil {
+		inner = msg.GetAudioStickerMessage().GetMessage().GetStickerMessage()
+	}
+	if inner == nil || inner.GetAudioMessage() == nil {
+		return nil, nil, false, 0, 0, 0, fmt.Errorf("message is not a sound sticker")
+	}
+	sticker, audio, seconds, err = downloadAudioSticker(c.Client, msg)
+	if err != nil {
+		return nil, nil, false, 0, 0, 0, err
+	}
+	return sticker, audio, inner.GetIsAnimated(), seconds, inner.GetWidth(), inner.GetHeight(), nil
+}
+
+func downloadAudioSticker(client *whatsmeow.Client, msg *waProto.Message) (sticker, audio []byte, seconds uint32, err error) {
+	if msg == nil {
+		return nil, nil, 0, fmt.Errorf("message is nil")
+	}
+	inner := msg.GetStickerMessage()
+	if inner == nil && msg.GetAudioStickerMessage() != nil && msg.GetAudioStickerMessage().GetMessage() != nil {
+		inner = msg.GetAudioStickerMessage().GetMessage().GetStickerMessage()
+	}
+	if inner == nil || inner.GetAudioMessage() == nil {
+		return nil, nil, 0, fmt.Errorf("message is not a sound sticker")
+	}
+	sticker, err = client.Download(context.Background(), inner)
+	if err != nil {
+		return nil, nil, 0, fmt.Errorf("sticker download failed: %w", err)
+	}
+	audio, err = client.Download(context.Background(), inner.GetAudioMessage())
+	if err != nil {
+		return nil, nil, 0, fmt.Errorf("audio download failed: %w", err)
+	}
+	return sticker, audio, inner.GetAudioMessage().GetSeconds(), nil
+}
+
 func downloadFromMsg(client *whatsmeow.Client, msg *waProto.Message) ([]byte, string, error) {
 	if msg == nil {
 		return nil, "", fmt.Errorf("nil message")
@@ -365,6 +550,14 @@ func downloadFromMsg(client *whatsmeow.Client, msg *waProto.Message) ([]byte, st
 	case msg.PtvMessage != nil:
 		d, err := client.Download(ctx, msg.PtvMessage)
 		return d, msg.PtvMessage.GetMimetype(), err
+	case msg.AudioStickerMessage != nil:
+		if msg.AudioStickerMessage.GetMessage() != nil {
+			inner := msg.AudioStickerMessage.GetMessage().GetStickerMessage()
+			if inner != nil {
+				d, err := client.Download(ctx, inner)
+				return d, inner.GetMimetype(), err
+			}
+		}
 	}
 	return nil, "", fmt.Errorf("no downloadable media")
 }

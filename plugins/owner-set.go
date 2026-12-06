@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"template-go/config"
+	"template-go/store"
 )
 
 var statusInfo = map[string]string{
@@ -28,6 +29,28 @@ func ownerSetHandler(_ context.Context, c *Ctx) error {
 		return nil
 	}
 	req := strings.ToLower(strings.TrimSpace(c.Q))
+
+	// .set self -gc [on|off] — per-group self mode: only the owner may use
+	// commands in THIS group. The DB row is keyed on the group JID itself.
+	if req == "self -gc" || req == "self -gc on" || req == "self -gc off" {
+		if !c.IsGroup {
+			return c.Reply("Per-group self mode hanya bisa diset dari dalam grup.")
+		}
+		on := true
+		switch req {
+		case "self -gc":
+			on = !store.IsSelfGroup(c.Chat.String()) // bare form toggles
+		case "self -gc off":
+			on = false
+		}
+		store.SetSelfGroup(c.Chat.String(), on)
+		state := "OFF — semua anggota grup bisa pakai bot"
+		if on {
+			state = "ON — hanya owner (dan bot) yang bisa pakai command di grup ini"
+		}
+		return c.Replyf("Self mode grup ini: %s", state)
+	}
+
 	if req == "" {
 		return c.Reply(fmt.Sprintf(
 			"Enter a status mode.\nExample: %sset public\n\nOptions:\n- public\n- ponly\n- gonly\n- self",
