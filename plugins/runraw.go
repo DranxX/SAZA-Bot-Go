@@ -79,7 +79,27 @@ func runRawHandler(_ context.Context, c *Ctx) error {
 // replayBundle sends every payload in order. IDs are assigned up front so a
 // child's association can point at the parent sent moments earlier, even when
 // the bundle is replayed into a different chat than it arrived in.
+// rawSender is the slice of the WhatsApp client the bundle replay needs. It
+// exists so the whole replay — IDs, order, association rewrites, extra nodes —
+// can be exercised per message type without a live connection.
+type rawSender interface {
+	SendMessage(ctx context.Context, to types.JID, message *waE2E.Message, extra ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error)
+	GenerateMessageID() types.MessageID
+}
+
 func replayBundle(c *Ctx, payloads []RawPayload) error {
+	sent, err := replayBundleWith(c.Client, c.Chat, payloads)
+	if err != nil {
+		return c.Reply(err.Error())
+	}
+	lib.LogTag("RUNRAW", "replayed bundle of %d payload(s) chat=%s", sent, c.Chat)
+	return nil
+}
+
+// replayBundleWith sends every payload in order. IDs are assigned up front so a
+// child's association can point at the parent sent moments earlier, even when
+// the bundle is replayed into a different chat than it arrived in.
+func replayBundleWith(sender rawSender, chat types.JID, payloads []RawPayload) (int, error) {
 	if len(payloads) > rawBundleMaxPayloads {
 		payloads = payloads[:rawBundleMaxPayloads]
 	}
@@ -87,30 +107,29 @@ func replayBundle(c *Ctx, payloads []RawPayload) error {
 	// bundle in the chat.
 	for i, p := range payloads {
 		if err := validateRunnable(p.Msg); err != nil {
-			return c.Reply(fmt.Sprintf("Payload %d/%d ditolak: %v", i+1, len(payloads), err))
+			return 0, fmt.Errorf("Payload %d/%d ditolak: %v", i+1, len(payloads), err)
 		}
 	}
 
 	newIDs := make(map[string]types.MessageID, len(payloads))
 	for _, p := range payloads {
 		if p.ID != "" {
-			newIDs[p.ID] = c.Client.GenerateMessageID()
+			newIDs[p.ID] = sender.GenerateMessageID()
 		}
 	}
 
 	for i, p := range payloads {
 		msg := proto.Clone(p.Msg).(*waE2E.Message)
-		rewriteAssociation(msg, newIDs, c.Chat.String())
+		rewriteAssociation(msg, newIDs, chat.String())
 		extra := sendExtraFor(msg)
 		if id, ok := newIDs[p.ID]; ok {
 			extra.ID = id
 		}
-		if _, err := c.Client.SendMessage(context.Background(), c.Chat, msg, extra); err != nil {
-			return c.Reply(fmt.Sprintf("Payload %d/%d gagal: %v", i+1, len(payloads), err))
+		if _, err := sender.SendMessage(context.Background(), chat, msg, extra); err != nil {
+			return i, fmt.Errorf("Payload %d/%d gagal: %v", i+1, len(payloads), err)
 		}
 	}
-	lib.LogTag("RUNRAW", "replayed bundle of %d payload(s) chat=%s", len(payloads), c.Chat)
-	return nil
+	return len(payloads), nil
 }
 
 // rewriteAssociation points a child payload at the replayed copy of its parent
@@ -157,6 +176,10 @@ func messageHoldingAssociation(msg *waE2E.Message) *waE2E.Message {
 			msg = msg.GetViewOnceMessageV2Extension().GetMessage()
 		case msg.GetDocumentWithCaptionMessage().GetMessage() != nil:
 			msg = msg.GetDocumentWithCaptionMessage().GetMessage()
+		// Children of a live photo, HD upload or album can arrive inside this
+		// wrapper; without it their association stayed on the original parent ID.
+		case msg.GetAssociatedChildMessage().GetMessage() != nil:
+			msg = msg.GetAssociatedChildMessage().GetMessage()
 		default:
 			return nil
 		}
