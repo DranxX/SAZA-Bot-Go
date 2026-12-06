@@ -63,6 +63,28 @@ different chat.
   real message instead of re-sending content.
 - A bundle larger than 32 payloads is truncated.
 
+### Shapes that replay unchanged
+
+Single-message payloads are relayed as captured — no association to rewrite, no
+extra stanza nodes needed. Each one is covered by a test that asserts the wire
+payload comes out identical:
+
+| Shape | Field |
+|---|---|
+| Photo | `imageMessage` |
+| Video | `videoMessage` |
+| Video note (round bubble) | `ptvMessage` |
+| Voice note / audio | `audioMessage` |
+| Sticker (incl. sound sticker) | `stickerMessage` (audio in field 26) |
+| Document, contact, location | `documentMessage`, `contactMessage`, `locationMessage` |
+| Live location | `liveLocationMessage` |
+| Poll creation | `pollCreationMessage` |
+| Link preview / text | `extendedTextMessage`, `conversation` |
+
+Bundles — live photo, HD upload, album — are replayed in order with every
+child retargeted to the parent that was just sent, including a child delivered
+inside `associatedChildMessage`.
+
 ### Known limits
 
 - Media payloads reuse the original `URL`, `directPath` and `mediaKey`. Those are

@@ -63,6 +63,28 @@ chat lain.
   mengedit pesan asli, bukan mengirim ulang konten.
 - Bundle lebih dari 32 payload dipotong.
 
+### Tipe yang di-replay apa adanya
+
+Payload satu pesan dikirim apa adanya — tidak ada association yang perlu
+ditulis ulang dan tidak butuh node tambahan. Semuanya ada test-nya: payload yang
+keluar harus identik dengan yang di-capture.
+
+| Tipe | Field |
+|---|---|
+| Foto | `imageMessage` |
+| Video | `videoMessage` |
+| Video note (bulat) | `ptvMessage` |
+| Voice note / audio | `audioMessage` |
+| Sticker (termasuk sound sticker) | `stickerMessage` (audio di field 26) |
+| Dokumen, kontak, lokasi | `documentMessage`, `contactMessage`, `locationMessage` |
+| Live location | `liveLocationMessage` |
+| Buat poll | `pollCreationMessage` |
+| Preview link / teks | `extendedTextMessage`, `conversation` |
+
+Bundle — live photo, HD upload, album — dikirim berurutan dengan setiap child
+diarahkan ke parent yang baru saja terkirim, termasuk child yang datang di dalam
+`associatedChildMessage`.
+
 ### Batasan yang diketahui
 
 - Payload media memakai `URL`, `directPath`, dan `mediaKey` asli. Ketiganya

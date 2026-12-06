@@ -286,6 +286,54 @@ func TestRunRawReplaysSingleTypesUnchanged(t *testing.T) {
 			}},
 			get: func(m *waE2E.Message) bool { return m.GetPtvMessage().GetMimetype() == "video/mp4" },
 		},
+		{
+			name: "voice note",
+			msg: &waE2E.Message{AudioMessage: &waE2E.AudioMessage{
+				URL:      proto.String("https://mmg.whatsapp.net/audio"),
+				Mimetype: proto.String("audio/ogg; codecs=opus"),
+				PTT:      proto.Bool(true),
+			}},
+			get: func(m *waE2E.Message) bool { return m.GetAudioMessage().GetPTT() },
+		},
+		{
+			name: "sticker",
+			msg: &waE2E.Message{StickerMessage: &waE2E.StickerMessage{
+				URL:      proto.String("https://mmg.whatsapp.net/sticker"),
+				Mimetype: proto.String("image/webp"),
+			}},
+			get: func(m *waE2E.Message) bool { return m.GetStickerMessage().GetMimetype() == "image/webp" },
+		},
+		{
+			name: "document",
+			msg: &waE2E.Message{DocumentMessage: &waE2E.DocumentMessage{
+				URL:      proto.String("https://mmg.whatsapp.net/doc"),
+				FileName: proto.String("laporan.pdf"),
+			}},
+			get: func(m *waE2E.Message) bool { return m.GetDocumentMessage().GetFileName() == "laporan.pdf" },
+		},
+		{
+			name: "contact",
+			msg: &waE2E.Message{ContactMessage: &waE2E.ContactMessage{
+				DisplayName: proto.String("Budi"),
+				Vcard:       proto.String("BEGIN:VCARD"),
+			}},
+			get: func(m *waE2E.Message) bool { return m.GetContactMessage().GetDisplayName() == "Budi" },
+		},
+		{
+			name: "location",
+			msg: &waE2E.Message{LocationMessage: &waE2E.LocationMessage{
+				DegreesLatitude:  proto.Float64(-6.2),
+				DegreesLongitude: proto.Float64(106.8),
+			}},
+			get: func(m *waE2E.Message) bool { return m.GetLocationMessage().GetDegreesLatitude() == -6.2 },
+		},
+		{
+			name: "text with link preview",
+			msg: &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+				Text: proto.String("cek https://example.com"),
+			}},
+			get: func(m *waE2E.Message) bool { return m.GetExtendedTextMessage().GetText() != "" },
+		},
 	}
 
 	for _, tc := range cases {

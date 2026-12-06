@@ -220,6 +220,7 @@ WhatsApp Business accounts reject the `android` identity with *"You can only lin
 | `.tema <warna\|#hex>` / `bubble` / `reset` | group | Beta: change a group's wallpaper and bubble scheme (group admin) |
 | `.rawmsg` | owner | Dump the raw payload of a replied message plus its associated children |
 | `.runraw [nomor]` | owner | Re-send a `.rawmsg` dump, bundle included (live photo, HD, album) |
+| `.dbcheck` / `.dbstatus` | owner | Database health: size, tables, rows, journal mode, integrity check |
 
 Every command also has a detail page: `<prefix>help <command>` prints its
 category, aliases and usage.

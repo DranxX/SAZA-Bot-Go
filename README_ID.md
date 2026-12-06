@@ -231,6 +231,7 @@ Akun WhatsApp Business menolak identitas `android` dengan pesan *"Anda hanya bis
 | `.tema <warna\|#hex>` / `bubble` / `reset` | group | Beta: ubah wallpaper dan skema bubble grup (admin grup) |
 | `.rawmsg` | owner | Dump payload mentah pesan yang di-reply beserta pasangannya |
 | `.runraw [nomor]` | owner | Kirim ulang hasil `.rawmsg`, termasuk bundle (live photo, HD, album) |
+| `.dbcheck` / `.dbstatus` | owner | Kesehatan database: ukuran, tabel, baris, journal mode, integrity check |
 
 Setiap command juga punya halaman detail: `<prefix>help <command>` menampilkan
 kategori, alias, dan cara pakainya.
