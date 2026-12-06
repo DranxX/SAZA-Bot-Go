@@ -472,6 +472,13 @@ func convertSoundSticker(data []byte, duration uint32) (sticker, audio []byte, s
 	if err != nil {
 		return nil, nil, 0, 0, 0, err
 	}
+	// The client links audio to a sticker through the 0x5741 EXIF entry inside
+	// the WebP (sound-sha256). Without it the receiver shows the sticker and
+	// refuses the audio however correct the payload is.
+	sticker, err = lib.AttachSoundMetadata(sticker, audio)
+	if err != nil {
+		return nil, nil, 0, 0, 0, fmt.Errorf("sound metadata: %w", err)
+	}
 	return sticker, audio, duration, 512, 512, nil
 }
 

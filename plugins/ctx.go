@@ -301,8 +301,10 @@ func (c *Ctx) SendAudioSticker(sticker, audio []byte, animated bool, audioMime s
 		return fmt.Errorf("audio upload failed: %w", err)
 	}
 	now := time.Now()
-	// Sound-sticker audio is voice-note shaped on real devices (PTT + waveform).
-	audioMsg := audioMessage(audioUpload, uint64(len(audio)), audioMime, true)
+	// Working senders ship sound-sticker audio as a plain audio attachment
+	// (PTT false). A voice-note shaped attachment is what receivers refuse with
+	// "tidak dapat memutar audio".
+	audioMsg := audioMessage(audioUpload, uint64(len(audio)), audioMime, false)
 	audioMsg.Seconds = proto.Uint32(seconds)
 	audioMsg.MediaKeyTimestamp = proto.Int64(now.Unix())
 	// Real sound stickers carry a waveform; clients key the audio player off
@@ -329,12 +331,21 @@ func (c *Ctx) SendAudioSticker(sticker, audio []byte, animated bool, audioMime s
 		Premium:           proto.Int32(0),
 		StickerSentTS:     proto.Int64(now.UnixMilli()),
 		MediaKeyTimestamp: proto.Int64(now.Unix()),
-		Audio:             &waProto.StickerMessage_AudioMessage{AudioMessage: audioMsg},
+		// Official sound stickers announce the sound with this emoji.
+		Emojis: proto.String("🔊"),
+		Audio:  &waProto.StickerMessage_AudioMessage{AudioMessage: audioMsg},
 	}}
 	// No quote context on purpose: WhatsApp strips the audio attachment from
 	// QUOTED sound stickers, and a sound sticker sent as a quote-reply arrives
-	// silent at the recipient. Plain stickerMessage, unquoted, like phones send.
-	resp, err := c.Client.SendMessage(context.Background(), c.Chat, &waProto.Message{StickerMessage: inner.StickerMessage})
+	// silent at the recipient.
+	//
+	// Shape: phones wrap a sound sticker in `audioStickerMessage` (field 134), not
+	// a bare `stickerMessage`. Sending the sticker bare is what makes receivers
+	// report "tidak dapat memutar audio".
+	out := &waProto.Message{AudioStickerMessage: &waProto.FutureProofMessage{
+		Message: &waProto.Message{StickerMessage: inner.StickerMessage},
+	}}
+	resp, err := c.Client.SendMessage(context.Background(), c.Chat, out)
 	if err == nil {
 		// Quoted replies strip the audio attachment, so keep its descriptor
 		// under the sent message ID for .tovid.
