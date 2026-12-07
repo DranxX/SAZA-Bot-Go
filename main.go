@@ -392,6 +392,10 @@ func connectToWhatsApp() {
 
 	cfg := config.Get()
 	lib.SetClientMode(cfg.PairClient)
+	lib.SetRVOEnabled(cfg.RvoEnabled)
+	if cfg.RvoEnabled != nil {
+		fmt.Printf("[CONFIG] rvoEnabled override: %v (session class %s)\n", *cfg.RvoEnabled, lib.CurrentClientMode())
+	}
 	switch cfg.PairClient {
 	case "android":
 		waStore.UseAndroidClient()

@@ -17,6 +17,16 @@ const RVOHiddenReply = "Fitur ini cuma aktif kalau session terdaftar sebagai And
 
 var currentClientMode = ClientWeb
 
+// rvoOverride is the config `rvoEnabled` tri-state: nil follows the session
+// class, false hides the command everywhere, true offers it regardless.
+var rvoOverride *bool
+
+// SetRVOEnabled applies the config override. nil restores session-class
+// behaviour.
+func SetRVOEnabled(enabled *bool) {
+	rvoOverride = enabled
+}
+
 // SetClientMode normalizes a config value. Unknown values fall back to web,
 // which is the only mode available on WhatsApp Business accounts.
 func SetClientMode(value string) {
@@ -35,7 +45,11 @@ func CurrentClientMode() ClientMode {
 }
 
 // RVOAvailable reports whether WhatsApp sends view-once media to this session.
-// Only phone-class companions receive the media descriptor.
+// Only phone-class companions receive the media descriptor; config `rvoEnabled`
+// can override that either way.
 func RVOAvailable() bool {
+	if rvoOverride != nil {
+		return *rvoOverride
+	}
 	return currentClientMode != ClientWeb
 }

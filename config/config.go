@@ -23,6 +23,12 @@ type Config struct {
 	// phone-class sessions (android/smb_android) receive view-once media.
 	PairClient string `json:"pairClient"` // web | android | smb_android
 
+	// RvoEnabled overrides the view-once gate. Unset follows the session class
+	// (phone-class sessions get it, web-class does not). false hides `.rvo` for
+	// everyone, true offers it regardless — the escape hatch when the config and
+	// the paired session disagree, or when the feature is unwanted.
+	RvoEnabled *bool `json:"rvoEnabled"`
+
 	// PairPlatform pins the companion_platform_id used by the pairing-code
 	// handshake: auto (probe), e (Android), 9 (other web client) or 1 (Chrome).
 	PairPlatform string `json:"pairPlatform"`
