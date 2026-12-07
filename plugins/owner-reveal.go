@@ -28,7 +28,7 @@ func init() {
 		Category:    "owner",
 		Handler:     ownerRevealHandler,
 		Hidden:      func() bool { return !lib.RVOAvailable() },
-		HiddenReply: lib.RVOHiddenReply,
+		// Silent on purpose: hidden means no reply at all (see registry.HiddenReply).
 	})
 }
 
