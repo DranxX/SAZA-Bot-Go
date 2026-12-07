@@ -202,19 +202,7 @@ func videoDuration(data []byte) float64 {
 }
 
 func unwrapStickerInput(msg *waProto.Message) *waProto.Message {
-	for msg != nil {
-		switch {
-		case msg.GetEphemeralMessage() != nil:
-			msg = msg.GetEphemeralMessage().GetMessage()
-		case msg.GetViewOnceMessageV2() != nil:
-			msg = msg.GetViewOnceMessageV2().GetMessage()
-		case msg.GetDocumentWithCaptionMessage() != nil:
-			msg = msg.GetDocumentWithCaptionMessage().GetMessage()
-		default:
-			return msg
-		}
-	}
-	return nil
+	return lib.UnwrapMessage(msg)
 }
 
 func isWebP(data []byte) bool {

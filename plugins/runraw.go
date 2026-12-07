@@ -161,30 +161,15 @@ func rewriteAssociation(msg *waE2E.Message, newIDs map[string]types.MessageID, c
 // messageHoldingAssociation returns the wrapper level that carries the
 // message association, or nil when the payload has none.
 func messageHoldingAssociation(msg *waE2E.Message) *waE2E.Message {
-	for i := 0; i < 6 && msg != nil; i++ {
-		if msg.GetMessageContextInfo().GetMessageAssociation() != nil {
-			return msg
+	var holder *waE2E.Message
+	lib.WalkEnvelopes(msg, func(level *waE2E.Message) bool {
+		if level.GetMessageContextInfo().GetMessageAssociation() != nil {
+			holder = level
+			return false
 		}
-		switch {
-		case msg.GetEphemeralMessage().GetMessage() != nil:
-			msg = msg.GetEphemeralMessage().GetMessage()
-		case msg.GetViewOnceMessage().GetMessage() != nil:
-			msg = msg.GetViewOnceMessage().GetMessage()
-		case msg.GetViewOnceMessageV2().GetMessage() != nil:
-			msg = msg.GetViewOnceMessageV2().GetMessage()
-		case msg.GetViewOnceMessageV2Extension().GetMessage() != nil:
-			msg = msg.GetViewOnceMessageV2Extension().GetMessage()
-		case msg.GetDocumentWithCaptionMessage().GetMessage() != nil:
-			msg = msg.GetDocumentWithCaptionMessage().GetMessage()
-		// Children of a live photo, HD upload or album can arrive inside this
-		// wrapper; without it their association stayed on the original parent ID.
-		case msg.GetAssociatedChildMessage().GetMessage() != nil:
-			msg = msg.GetAssociatedChildMessage().GetMessage()
-		default:
-			return nil
-		}
-	}
-	return nil
+		return true
+	})
+	return holder
 }
 
 // sendExtraFor adds the nodes WhatsApp requires beyond the encrypted payload:

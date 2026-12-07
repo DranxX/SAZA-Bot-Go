@@ -193,16 +193,9 @@ func Handle(client *whatsmeow.Client, evt *events.Message) {
 	// point at a parent key; index them so .rawmsg/.runraw see the whole bundle.
 	plugins.RememberAssociated(evt.Info.ID, evt.Message)
 
-	rawMsg := evt.Message
-	if rawMsg.GetEphemeralMessage() != nil {
-		rawMsg = rawMsg.GetEphemeralMessage().Message
-	}
-	if rawMsg.GetViewOnceMessageV2() != nil {
-		rawMsg = rawMsg.GetViewOnceMessageV2().Message
-	}
-	if rawMsg.GetDocumentWithCaptionMessage() != nil {
-		rawMsg = rawMsg.GetDocumentWithCaptionMessage().Message
-	}
+	// One unwrapper for every envelope: single-pass peeling lost the caption of a
+	// photo wrapped as ephemeral(documentWithCaption(image)).
+	rawMsg := lib.UnwrapMessage(evt.Message)
 
 	chat := evt.Info.Chat
 	isGroup := chat.Server == types.GroupServer

@@ -17,8 +17,8 @@ func TestRevealPluginHiddenOnWebSession(t *testing.T) {
 	if plugin.Hidden == nil {
 		t.Fatal("rvo plugin has no feature gate")
 	}
-	if plugin.HiddenReply == "" {
-		t.Fatal("rvo plugin has no hidden reply")
+	if plugin.HiddenReply != "" {
+		t.Fatalf("rvo must stay silent while hidden, got %q", plugin.HiddenReply)
 	}
 
 	lib.SetClientMode("web")

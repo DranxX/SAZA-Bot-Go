@@ -577,6 +577,9 @@ func downloadFromMsg(client *whatsmeow.Client, msg *waProto.Message) ([]byte, st
 
 // GetMessageText extracts the text content from any message type.
 func GetMessageText(msg *waProto.Message) string {
+	// Captions live inside the media message, which may sit in one or more
+	// envelopes (ephemeral, view-once, document-with-caption, edit).
+	msg = lib.UnwrapMessage(msg)
 	if msg == nil {
 		return ""
 	}

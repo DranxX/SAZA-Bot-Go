@@ -12,6 +12,8 @@ import (
 
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 	"google.golang.org/protobuf/proto"
+
+	"template-go/lib"
 	"template-go/store"
 )
 
@@ -196,26 +198,15 @@ func sortBundlePayloads(payloads []RawPayload) {
 // associationOf finds the message association on msg or one wrapper level
 // inside it (disappearing chats wrap the payload in ephemeralMessage).
 func associationOf(msg *waE2E.Message) *waE2E.MessageAssociation {
-	for i := 0; i < 6 && msg != nil; i++ {
-		if assoc := msg.GetMessageContextInfo().GetMessageAssociation(); assoc != nil {
-			return assoc
+	var found *waE2E.MessageAssociation
+	lib.WalkEnvelopes(msg, func(level *waE2E.Message) bool {
+		if assoc := level.GetMessageContextInfo().GetMessageAssociation(); assoc != nil {
+			found = assoc
+			return false
 		}
-		switch {
-		case msg.GetEphemeralMessage().GetMessage() != nil:
-			msg = msg.GetEphemeralMessage().GetMessage()
-		case msg.GetViewOnceMessage().GetMessage() != nil:
-			msg = msg.GetViewOnceMessage().GetMessage()
-		case msg.GetViewOnceMessageV2().GetMessage() != nil:
-			msg = msg.GetViewOnceMessageV2().GetMessage()
-		case msg.GetViewOnceMessageV2Extension().GetMessage() != nil:
-			msg = msg.GetViewOnceMessageV2Extension().GetMessage()
-		case msg.GetDocumentWithCaptionMessage().GetMessage() != nil:
-			msg = msg.GetDocumentWithCaptionMessage().GetMessage()
-		default:
-			return nil
-		}
-	}
-	return nil
+		return true
+	})
+	return found
 }
 
 // pruneAssociatedLocked drops expired entries and the oldest parent when full.
