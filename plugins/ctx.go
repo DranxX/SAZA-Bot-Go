@@ -869,3 +869,33 @@ func ParseDuration(s string) int64 {
 	}
 	return total
 }
+
+// SoundStickerMessage builds the outgoing payload for a sound sticker from its
+// uploads. Split out of SendAudioSticker so the exact bytes can be asserted: a
+// sticker that plays on one implementation and not another is a byte-level
+// difference, and this is the only place that decides them.
+func SoundStickerMessage(stickerUpload whatsmeow.UploadResponse, stickerLen int, audioUpload whatsmeow.UploadResponse, audioLen int, audioMime string, seconds, width, height uint32, animated bool, wave []byte, stickersent, mediaTS int64) *waProto.Message {
+	audioMsg := audioMessage(audioUpload, uint64(audioLen), audioMime, false)
+	audioMsg.Seconds = proto.Uint32(seconds)
+	audioMsg.MediaKeyTimestamp = proto.Int64(mediaTS)
+	audioMsg.Waveform = wave
+	sticker := &waProto.StickerMessage{
+		URL: proto.String(stickerUpload.URL), DirectPath: proto.String(stickerUpload.DirectPath), MediaKey: stickerUpload.MediaKey,
+		FileEncSHA256: stickerUpload.FileEncSHA256, FileSHA256: stickerUpload.FileSHA256, FileLength: proto.Uint64(uint64(stickerLen)),
+		Mimetype:          proto.String("image/webp"),
+		Width:             proto.Uint32(width),
+		Height:            proto.Uint32(height),
+		IsAnimated:        proto.Bool(animated),
+		IsAvatar:          proto.Bool(false),
+		IsAiSticker:       proto.Bool(false),
+		IsLottie:          proto.Bool(false),
+		Premium:           proto.Int32(0),
+		Emojis:            proto.String("🔊"),
+		StickerSentTS:     proto.Int64(stickersent),
+		MediaKeyTimestamp: proto.Int64(mediaTS),
+		Audio:             &waProto.StickerMessage_AudioMessage{AudioMessage: audioMsg},
+	}
+	return &waProto.Message{AudioStickerMessage: &waProto.FutureProofMessage{
+		Message: &waProto.Message{StickerMessage: sticker},
+	}}
+}
